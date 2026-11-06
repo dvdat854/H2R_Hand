@@ -1,0 +1,78 @@
+===== QUÉT DỰ ÁN: D:\0_HT\A_DATN\H2R_Hand\git =====
+Tổng: 39 file, 151.1 MB (chưa tính thư mục bị bỏ qua)
+Thư mục bị bỏ qua (môi trường/cache, KHÔNG nên lên Git/Drive):
+   code\common\__pycache__  -  11 file, 134.1 KB
+
+-- 1. Theo loại tập tin --
+Loai                        so file    dung luong      %
+mo hinh/trong so                  2      148.0 MB  97.9%
+van ban/cau hinh                  2        1.6 MB   1.0%
+khac                             12        1.4 MB   0.9%
+code                             23      157.0 KB   0.1%
+
+-- 2. Theo thư mục cấp 1 (số file / dung lượng / loại chiếm nhiều nhất) --
+  models                                3 file   148.0 MB   chủ yếu: mo hinh/trong so
+  data                                  1 file     1.6 MB   chủ yếu: van ban/cau hinh
+  solid                                11 file     1.4 MB   chủ yếu: khac
+  code                                 24 file   158.3 KB   chủ yếu: code
+
+-- 3. Mã nguồn Python: 23 file --
+Tổng: 2807 dòng code, 91 dòng chú thích riêng, 540 dòng trống
+      377 dòng  code\common\data_pipeline.py
+      266 dòng  code\check\scan_project.py
+      242 dòng  code\capture\dual_cam_capture.py
+      214 dòng  code\check\view_augment.py
+      181 dòng  code\common\baselines.py
+      166 dòng  code\train\train.py
+      159 dòng  code\common\metrics.py
+      156 dòng  code\check\audit_labels.py
+      142 dòng  code\test\compare_images.py
+      142 dòng  code\test\compare_video.py
+      135 dòng  code\common\config.py
+      115 dòng  code\test\predict_live.py
+      106 dòng  code\test\evaluate.py
+       82 dòng  code\common\compare_core.py
+       70 dòng  code\common\utils.py
+       47 dòng  code\capture\DualCamTest.py
+       45 dòng  code\common\dataset.py
+       43 dòng  code\common\model.py
+       35 dòng  code\test\export_deploy.py
+       33 dòng  code\common\estimator.py
+       20 dòng  code\common\viz.py
+       19 dòng  code\common\losses.py
+       12 dòng  code\check\check_gpu.py
+
+-- 4. Ảnh: 0 file, 0 B --
+
+-- 5. Video: 0 file, 0 B --
+
+-- 6. Mô hình / trọng số: 2 file, 148.0 MB --
+     140.5 MB  models\pose_iter_102000.caffemodel
+       7.5 MB  models\hand_landmarker.task
+
+-- 7. 15 file lớn nhất --
+     140.5 MB  models\pose_iter_102000.caffemodel  <-- VƯỢT 100MB: GitHub CHẶN
+       7.5 MB  models\hand_landmarker.task
+       1.6 MB  data\coco_keypoint\person_keypoints_default.json
+     217.5 KB  solid\dual_cam\MH_DC.SLDASM
+     138.4 KB  solid\dual_cam\Nhom20x20x170.SLDPRT
+     138.0 KB  solid\dual_cam\Nhom20x20x200.SLDPRT
+     137.9 KB  solid\dual_cam\Nhom20x20x250.SLDPRT
+     137.9 KB  solid\dual_cam\Nhom20x20x110.SLDPRT
+     137.7 KB  solid\dual_cam\Nhom20x20x300.SLDPRT
+     137.4 KB  solid\dual_cam\Nhom20x20x350.SLDPRT
+     107.0 KB  solid\dual_cam\Cam.SLDPRT
+      97.4 KB  solid\dual_cam\BL_B.SLDPRT
+      93.3 KB  solid\dual_cam\BL_A.SLDPRT
+      78.1 KB  solid\dual_cam\Ong.SLDPRT
+      25.8 KB  models\pose_deploy.prototxt
+
+-- 9. GỢI Ý: GIT hay DRIVE --
+GIT   : 37 file, 3.1 MB  (mã nguồn, cấu hình, nhãn JSON, nhật ký/báo cáo nhỏ)
+DRIVE : 2 file, 148.0 MB  (ảnh, video, trọng số, file lớn, tài liệu nhị phân)
+Quy tắc: Git quản lý phiên bản MÃ và văn bản nhỏ (đọc được, so sánh được); Drive giữ dữ liệu nặng và kết quả.
+  Git   : *.py, README, requirements.txt, config.json, exclude.txt, file nhãn COCO (.json nếu < 5MB),
+          runs/*/config.json, log.csv, results.json, report_*.txt, splits.json (nhỏ, giúp tái lập kết quả)
+  Drive : IMG/, video, runs/*/best.pt (last.pt có thể bỏ), models/*.caffemodel|*.task, ảnh eval_*/ compare_*/ audit/, báo cáo Word/PDF
+  Không lưu ở đâu: .venv, __pycache__, shot_*.jpg tạm. Môi trường tái tạo bằng requirements.txt (pip freeze).
+Lưu ý nhãn: file nhãn COCO (JSON) rất quan trọng và nhỏ -> nên có trong Git VÀ một bản trên Drive cùng IMG/ để khớp nhau.

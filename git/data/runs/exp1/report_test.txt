@@ -1,0 +1,28 @@
+===== TEST - best.pt =====
+[Tính vào chỉ số đạt] (bỏ nhóm invisible): 480 ảnh, 3341 điểm | sai số TB 23.1px  median 14.8px  p90 47.4px | PCK@5% 0.661  PCK@10% 0.862 | lệch xa: 2.8% điểm, 14.0% ảnh | nhầm ngón: 4.4% đầu ngón, 16.0% ảnh
+[Tất cả ảnh]                       : 520 ảnh, 3371 điểm | sai số TB 23.3px  median 14.9px  p90 47.9px | PCK@5% 0.657  PCK@10% 0.858 | lệch xa: 2.9% điểm, 13.1% ảnh | nhầm ngón: 4.5% đầu ngón, 15.4% ảnh
+10% điểm sai nhất chiếm 38% tổng sai số
+
+-- Theo từng điểm (tất cả ảnh) --
+thumb  : n=  481  mean=  17.5px  median=  12.0px  p90=  32.3px  PCK@5%=0.784  PCK@10%=0.919
+index  : n=  484  mean=  18.7px  median=  10.4px  p90=  43.4px  PCK@5%=0.740  PCK@10%=0.876
+middle : n=  485  mean=  23.7px  median=  12.6px  p90=  52.6px  PCK@5%=0.664  PCK@10%=0.816
+ring   : n=  484  mean=  28.9px  median=  15.4px  p90=  63.5px  PCK@5%=0.597  PCK@10%=0.798
+pinky  : n=  483  mean=  29.1px  median=  14.9px  p90=  77.5px  PCK@5%=0.629  PCK@10%=0.793
+palm   : n=  481  mean=  23.7px  median=  21.0px  p90=  43.0px  PCK@5%=0.574  PCK@10%=0.896
+wrist  : n=  473  mean=  21.6px  median=  19.1px  p90=  38.2px  PCK@5%=0.613  PCK@10%=0.911
+
+-- Theo trạng thái bàn tay (CVAT) --
+invisible: n=   30  mean=  51.6px  median=  41.6px  p90=  99.1px  PCK@5%=0.233  PCK@10%=0.467
+occluded : n=  769  mean=  27.5px  median=  17.1px  p90=  53.9px  PCK@5%=0.610  PCK@10%=0.837
+visible  : n= 2572  mean=  21.7px  median=  13.9px  p90=  44.4px  PCK@5%=0.677  PCK@10%=0.869
+
+-- Theo camera --
+cam0     : n= 1699  mean=  23.9px  median=  14.9px  p90=  48.7px  PCK@5%=0.650  PCK@10%=0.853
+cam1     : n= 1672  mean=  22.7px  median=  14.8px  p90=  47.4px  PCK@5%=0.665  PCK@10%=0.864
+
+-- Đạt / chưa đạt (ngưỡng tạm trong config.py) --
+CHƯA  PCK@10%                   0.862   (yêu cầu >= 0.9)
+CHƯA  ảnh có điểm lệch xa       14.0%   (yêu cầu <= 5%)
+CHƯA  ảnh có ngón bị nhầm       16.0%   (yêu cầu <= 3%)
+ĐẠT   FPS                          58   (yêu cầu >= 20)

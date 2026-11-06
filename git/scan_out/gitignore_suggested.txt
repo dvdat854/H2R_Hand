@@ -1,0 +1,39 @@
+# môi trường & cache
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# dữ liệu nặng -> để trên Drive
+IMG/
+*.mp4
+*.avi
+*.mov
+*.zip
+*.rar
+*.7z
+
+# trọng số, kết quả sinh ra được
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.caffemodel
+*.task
+runs/*/eval_*/
+runs/*/audit/
+runs/*/compare_*/
+runs/*/*.png
+shot_*.jpg
+so_sanh*.mp4
+
+# giữ lại nhật ký nhỏ của mỗi lần train (bỏ chú thích 2 dòng dưới nếu .pt đã bị chặn ở trên vẫn muốn tạo ngoại lệ)
+!runs/*/config.json
+!runs/*/log.csv
+!runs/*/results.json
+!runs/*/splits.json
+!runs/*/report_*.txt
+!runs/*/errors_*.csv
+
+scan_out/
