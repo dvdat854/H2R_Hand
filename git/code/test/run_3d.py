@@ -34,7 +34,7 @@ import numpy as np
 
 from config import Config, out_path
 from data_pipeline import HandDataPipeline, KEYPOINT_NAMES, SKELETON
-from hand_state import (FINGERS, FingerState, finger_dists, fit_thresholds, load_thresholds, save_thresholds, wrist_angles)
+from hand_state import (FINGERS, FingerState, finger_dists, fit_thresholds, load_thresholds, save_thresholds, WristTracker)
 from fusion3d import (CamModel, POINT_NAMES, estimate_y_offset, fuse, parse_axes, relative_to, search_axes)
 
 
@@ -176,9 +176,10 @@ def run_dataset(a, cfg):
         if not thr_path.exists():
             raise SystemExit(f"Chưa có file ngưỡng {thr_path}. Chạy trước với --calib_thr (nên --frames all).")
         fs = FingerState(load_thresholds(thr_path))
+        wt = WristTracker(alpha=1.0 if a.ang_alpha is None else a.ang_alpha)
         st_fh = open(path.with_name("state3d.csv"), "w", newline="", encoding="utf-8-sig")
         st_w = csv.writer(st_fh)
-        st_w.writerow(["frame"] + [f"d_{n}_cm" for n in FINGERS] + [f"s_{n}" for n in FINGERS] + ["yaw_deg", "pitch_deg", "roll_deg"])
+        st_w.writerow(["frame"] + [f"d_{n}_cm" for n in FINGERS] + [f"s_{n}" for n in FINGERS] + ["yaw_deg", "pitch_deg", "roll_deg", "roll_valid"])
     res_all = []
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
@@ -189,8 +190,8 @@ def run_dataset(a, cfg):
             write_rows(w, f, r, xyz, np.minimum(C_top[i], C_side[i]))
             res_all.append(r["res"])
             if fs is not None:
-                s_ = fs.update(r["xyz"], r["ok"]); wa = wrist_angles(r["xyz"]); d_ = finger_dists(r["xyz"])
-                st_w.writerow([f] + [f"{v:.2f}" for v in d_] + [int(v) for v in s_] + [f"{wa[k]:.1f}" for k in ("yaw", "pitch", "roll")])
+                s_ = fs.update(r["xyz"], r["ok"]); wa = wt.update(r["xyz"], r["ok"]); d_ = finger_dists(r["xyz"])
+                st_w.writerow([f] + [f"{v:.2f}" for v in d_] + [int(v) for v in s_] + [f"{wa[k]:.1f}" for k in ("yaw", "pitch", "roll")] + [int(wa["roll_valid"])])
             if a.plot and i == 0:
                 save_plot(path.with_name(f"pose3d_frame{f}.png"), xyz, f"Frame {f}  ({a.source})")
     if fs is not None:
@@ -237,12 +238,13 @@ def run_live(a, cfg):
     fh = open(path, "w", newline="", encoding="utf-8-sig")
     w = csv.writer(fh)
     w.writerow(["time_s", "point", "x_cm", "y_cm", "z_cm", "y_residual_cm", "ok", "conf"])
-    fs = None
+    fstate = None
     if a.state:
         tp = Path(a.thr_file) if a.thr_file else Path(out_path("finger_thr.json"))
         if not tp.exists():
             raise SystemExit(f"Chưa có file ngưỡng {tp}. Chạy trước với --source model --frames all --calib_thr")
-        fs = FingerState(load_thresholds(tp))
+        fstate = FingerState(load_thresholds(tp))
+        wtrack = WristTracker(alpha=0.5 if a.ang_alpha is None else a.ang_alpha)
     t0, last = time.perf_counter(), 0.0
     print("Nhấn q/ESC để thoát. " + ("Đang ước lượng độ lệch y trong 30 khung đầu (đặt tay yên trong tầm nhìn)..." if y_off is None else ""))
     while True:
@@ -261,15 +263,15 @@ def run_live(a, cfg):
         else:
             r = fuse(top, side, pt, ps, ct, cs, y_off, a.thr)
             xyz = relative_to(r["xyz"], a.relative)
-            state = fs.update(r["xyz"], r["ok"]) if fs is not None else None
+            state = fstate.update(r["xyz"], r["ok"]) if fstate is not None else None
             t = time.perf_counter() - t0
             write_rows(w, f"{t:.3f}", r, xyz, np.minimum(ct, cs))
             if a.print_hz <= 0 or t - last >= 1.0 / a.print_hz:
                 last = t
                 msg = " | ".join(f"{POINT_NAMES[k][:2]} {xyz[k, 0]:.1f},{xyz[k, 1]:.1f},{xyz[k, 2]:.1f}" for k in range(7))
-                if fs is not None:
-                    wa = wrist_angles(r["xyz"])
-                    msg = f"ngón {''.join(map(str, state))} | yaw {wa['yaw']:.0f} pitch {wa['pitch']:.0f} roll {wa['roll']:.0f} | " + msg
+                if fstate is not None:
+                    wa = wtrack.update(r["xyz"], r["ok"])
+                    msg = f"ngón {''.join(map(str, state))} | yaw {wa['yaw']:.0f} pitch {wa['pitch']:.0f} roll {wa['roll']:.0f}{'' if wa['roll_valid'] else '*'} | " + msg
                 print(msg, flush=True)
         both = np.hstack([cv2.resize(draw(fs, ps, "cam bên (trái)", xyz, None if r is None else r["ok"]), (640, 360)),
                           cv2.resize(draw(ft, pt, "cam trên", None, None if r is None else r["ok"]), (640, 360))])
@@ -308,6 +310,7 @@ def main():
     ap.add_argument("--calib_thr", action="store_true", help="tính ngưỡng gập/duỗi từng ngón từ dữ liệu (nên --frames all), lưu finger_thr.json rồi thoát")
     ap.add_argument("--state", action="store_true", help="xuất trạng thái 5 ngón (1 = gập) + góc cổ tay (yaw/pitch/roll)")
     ap.add_argument("--thr_file", default=None, help="file ngưỡng ngón (mặc định out_dir\\finger_thr.json)")
+    ap.add_argument("--ang_alpha", type=float, default=None, help="làm mượt góc cổ tay (0-1; 1 = không mượt). Mặc định: live 0.5, dữ liệu 1.0")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--print_hz", type=float, default=0.0, help="live: số lần in/giây (0 = mọi khung)")
     ap.add_argument("--out", default=None, help="file CSV (mặc định trong out_dir của config)")
