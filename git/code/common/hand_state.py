@@ -1,0 +1,119 @@
+"""Từ toạ độ 3D (cm) của 7 điểm -> (1) trạng thái gập/duỗi 5 ngón (công thức 7-9), (2) góc cổ tay (công thức 10-14).
+
+Thứ tự điểm = POINT_NAMES: 0 thumb, 1 index, 2 middle, 3 ring, 4 pinky, 5 palm, 6 wrist.
+Hệ trục: x sang TRÁI, y về TRƯỚC (dọc cẳng tay), z lên TRÊN.
+
+Ngón:   d_i = |tip_i - palm|;  gập (1) nếu d_i < T_i, duỗi (0) nếu d_i >= T_i.  Vector s = [s_thumb..s_pinky].
+        Có trễ (hysteresis): chỉ đổi trạng thái khi d vượt T_i một khoảng `margin` -> không nhấp nháy quanh ngưỡng.
+Cổ tay: v = palm - wrist
+        yaw   (lệch trái/phải, quanh z)  = atan2(v_x, v_y)                    >0: bàn tay lệch sang TRÁI
+        pitch (gập/ngửa cổ tay, quanh x) = atan2(v_z, hypot(v_x, v_y))        >0: bàn tay ngẩng LÊN
+        Quay ngược yaw, pitch cho thumb, pinky quanh wrist -> bàn tay "không gập cổ tay" (v trùng +y);
+        a = thumb' - palm', b = pinky' - palm', n = a x b;  roll = atan2(n_x, n_z)
+        roll = 0: lòng bàn tay ÚP (n hướng +z); |roll| = 90: bàn tay dựng nghiêng; ±180: NGỬA.
+        Dấu của roll (nghiêng sang trái hay phải) NÊN kiểm tra bằng cách xoay tay thật (hệ x-trái,y-trước,z-lên là hệ tay trái).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+FINGERS = ["thumb", "index", "middle", "ring", "pinky"]
+PALM, WRIST = 5, 6
+
+
+# ----------------------------------------------------------------------------------------------- ngón
+def finger_dists(xyz: np.ndarray) -> np.ndarray:
+    """xyz (7,3) hoặc (N,7,3) -> (5,) hoặc (N,5): khoảng cách đầu ngón -> tâm lòng bàn tay (công thức 7)."""
+    xyz = np.asarray(xyz, float)
+    return np.linalg.norm(xyz[..., :5, :] - xyz[..., PALM:PALM + 1, :], axis=-1)
+
+
+def otsu_threshold(d: np.ndarray):
+    """Ngưỡng tách 2 cụm cho dãy 1 chiều. Trả (ngưỡng, tâm cụm gập, tâm cụm duỗi, độ tách = chênh tâm / độ lệch chuẩn gộp)."""
+    d = np.sort(np.asarray(d, float)[np.isfinite(d)])
+    if len(d) < 10:
+        return None
+    best, bt = -1.0, None
+    for i in range(3, len(d) - 3):
+        w0, w1 = i / len(d), 1 - i / len(d)
+        v = w0 * w1 * (d[:i].mean() - d[i:].mean()) ** 2
+        if v > best:
+            best, bt = v, i
+    lo, hi = d[:bt], d[bt:]
+    thr = 0.5 * (lo.max() + hi.min())
+    pooled = np.sqrt((lo.var() * len(lo) + hi.var() * len(hi)) / len(d)) + 1e-9
+    return float(thr), float(lo.mean()), float(hi.mean()), float((hi.mean() - lo.mean()) / pooled)
+
+
+def fit_thresholds(D: np.ndarray, valid: np.ndarray | None = None, margin_frac: float = 0.05):
+    """D (N,5) khoảng cách; valid (N,5) bool. Trả dict {thr: {ngón: cm}, margin: {ngón: cm}, info: {...}}."""
+    out = {"thr": {}, "margin": {}, "info": {}}
+    for i, n in enumerate(FINGERS):
+        d = D[:, i] if valid is None else D[valid[:, i], i]
+        r = otsu_threshold(d)
+        if r is None:
+            continue
+        thr, m_lo, m_hi, sep = r
+        out["thr"][n] = round(thr, 2)
+        out["margin"][n] = round(margin_frac * (m_hi - m_lo), 2)
+        out["info"][n] = {"gap_mean": round(m_lo, 2), "duoi_mean": round(m_hi, 2), "do_tach": round(sep, 2), "n": int(len(d))}
+    return out
+
+
+def save_thresholds(path, th: dict) -> None:
+    Path(path).write_text(json.dumps(th, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def load_thresholds(path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+class FingerState:
+    """Bộ phân loại gập/duỗi có trễ. update(xyz, ok) -> vector nhị phân (5,) int (1 = gập)."""
+
+    def __init__(self, th: dict):
+        self.thr = np.array([th["thr"][n] for n in FINGERS], float)
+        self.mar = np.array([th.get("margin", {}).get(n, 0.0) for n in FINGERS], float)
+        self.state = None
+
+    def update(self, xyz, ok=None):
+        d = finger_dists(xyz)
+        if self.state is None:
+            self.state = (d < self.thr).astype(int)
+        valid = np.ones(5, bool) if ok is None else np.asarray(ok, bool)[:5] & bool(np.asarray(ok, bool)[PALM])
+        flex = valid & (d < self.thr - self.mar)
+        ext = valid & (d > self.thr + self.mar)
+        self.state = np.where(flex, 1, np.where(ext, 0, self.state))      # vùng giữa + điểm không hợp lệ: giữ trạng thái cũ
+        return self.state.copy()
+
+
+# ----------------------------------------------------------------------------------------------- cổ tay
+def _rx(t):   # quay quanh x
+    c, s = np.cos(t), np.sin(t)
+    return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+
+
+def _rz(t):   # quay quanh z
+    c, s = np.cos(t), np.sin(t)
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def wrist_angles(xyz: np.ndarray) -> dict:
+    """xyz (7,3) cm -> dict(yaw, pitch, roll) độ (+ normal). Công thức 10-14."""
+    p = np.asarray(xyz, float)
+    w, c = p[WRIST], p[PALM]
+    v = c - w                                                         # (10) vector định hướng cổ tay
+    yaw = np.arctan2(v[0], v[1])                                      # (11) quanh z
+    pitch = np.arctan2(v[2], np.hypot(v[0], v[1]))                    #      quanh x
+    # quay ngược: đưa v về +y (đầu tiên khử yaw quanh z, sau đó khử pitch quanh x)
+    R = _rx(-pitch) @ _rz(yaw)                                        # khử yaw quanh z rồi khử pitch quanh x -> v' = (0, |v|, 0)
+    th = R @ (p[0] - w) + w
+    pk = R @ (p[4] - w) + w
+    ce = R @ (c - w) + w
+    a, b = th - ce, pk - ce                                           # (12)
+    n = np.cross(a, b)                                                # (13)
+    roll = np.arctan2(n[0], n[2])                                     # (14)
+    return {"yaw": float(np.degrees(yaw)), "pitch": float(np.degrees(pitch)), "roll": float(np.degrees(roll)), "normal": n}
