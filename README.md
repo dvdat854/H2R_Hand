@@ -20,7 +20,9 @@ H2R_Hand/                       <- thư mục gốc của dự án (TÊN PHẢI 
 ├── .gitignore
 ├── README.md
 ├── driver/                     ảnh dữ liệu và mô hình so sánh (KHÔNG có trên Git, tải từ Google Drive)
-│   └── IMG/                    ảnh huấn luyện
+│   ├── coco_keypoint/          nhãn (file COCO xuất từ CVAT)
+│   ├── IMG/                    ảnh huấn luyện
+│   └── models/                 mô hình so sánh có sẵn
 ├── git/                        phần được quản lý trên Git
 │   ├── code/                   mã nguồn
 │   │   ├── capture/            chụp ảnh từ hai camera
@@ -28,7 +30,6 @@ H2R_Hand/                       <- thư mục gốc của dự án (TÊN PHẢI 
 │   │   ├── common/             thư viện dùng chung (cấu hình, dữ liệu, mô hình, ghép 3D, trạng thái bàn tay)
 │   │   ├── train/              huấn luyện
 │   │   ├── test/               đánh giá, so sánh, chạy trực tiếp, ghép 3D
-│   │   ├── models/             mô hình so sánh có sẵn (tự tải, xem mục 7)
 │   │   └── requirements.txt
 │   └── data/
 │       ├── coco_keypoint/      nhãn (file COCO xuất từ CVAT)
@@ -109,7 +110,7 @@ cd git\code
 
 ## 4. Tải dữ liệu
 
-Dữ liệu huấn luyện không có trên Git (dung lượng lớn). Tải về từ Google Drive: **[Google Drive](https://drive.google.com/drive/folders/1Q9wo_NFscPcb9-qM6R7EHiMGw9oI3PpX?usp=sharing)** .
+Dữ liệu huấn luyện không có trên Git (dung lượng lớn). Tải về từ Google Drive: **[H2R_Hand](https://drive.google.com/drive/folders/1Q9wo_NFscPcb9-qM6R7EHiMGw9oI3PpX?usp=sharing)** .
 
 Giải nén sao cho tệp chính là **`H2R_Hand\driver\`**. Trong tệp **`H2R_Hand\driver\IMG\`**, tên ảnh có tiền tố `cam0` (camera bên trái) và `cam1` (camera phía trên).
 
@@ -187,7 +188,7 @@ Mở `local\runs\exp2\audit\index.html` bằng trình duyệt. Sửa nhãn trong
 
 ## 7. So sánh với mô hình có sẵn (tuỳ chọn)
 
-Cần tải mô hình MediaPipe `hand_landmarker.task` và đặt vào `git\code\models\`.
+Cần tải mô hình MediaPipe `hand_landmarker.task` tại Google Driver và đặt vào `driver\models\`.
 
 ```powershell
 python test\compare_images.py --run ..\..\local\runs\exp2 --split test --no_openpose --mediapipe
