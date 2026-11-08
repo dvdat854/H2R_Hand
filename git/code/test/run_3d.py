@@ -34,7 +34,8 @@ import numpy as np
 
 from config import Config, out_path
 from data_pipeline import HandDataPipeline, KEYPOINT_NAMES, SKELETON
-from hand_state import (FINGERS, FingerState, finger_dists, fit_thresholds, load_thresholds, save_thresholds, WristTracker)
+from viewer3d import Viewer3D
+from hand_state import (FINGERS, FingerState, finger_dists, fit_thresholds, thumb_tip_dist, load_thresholds, save_thresholds, WristTracker)
 from fusion3d import (CamModel, POINT_NAMES, estimate_y_offset, fuse, parse_axes, relative_to, search_axes)
 
 
@@ -156,11 +157,15 @@ def run_dataset(a, cfg):
     path = Path(a.out) if a.out else Path(out_path("pose3d.csv"))
     thr_path = Path(a.thr_file) if a.thr_file else Path(out_path("finger_thr.json"))
     if a.calib_thr:
-        D, V = [], []
+        D, V, TP, TV = [], [], [], []
         for i in range(len(frames)):
             r = fuse(top, side, P_top[i], P_side[i], C_top[i], C_side[i], y_off, a.thr)
             D.append(finger_dists(r["xyz"])); V.append(r["ok"][:5] & r["ok"][5])
-        th = fit_thresholds(np.array(D), np.array(V))
+            TP.append(float(thumb_tip_dist(r["xyz"]))); TV.append(bool(r["ok"][0] and r["ok"][1:4].all()))
+        th = fit_thresholds(np.array(D), np.array(V), tip=np.array(TP), tip_valid=np.array(TV))
+        if "thumb_tip" in th:
+            t_ = th["thumb_tip"]
+            print(f"  ngón cái (khoảng cách tới đầu ngón gần nhất): T = {t_['thr']:.2f} cm (gập ~{t_['gap_mean']:.1f}, duỗi ~{t_['duoi_mean']:.1f}, độ tách {t_['do_tach']:.1f}, n={t_['n']})  <- dùng cái này cho ngón cái")
         print(f"\nNgưỡng gập/duỗi từ {len(frames)} khung (tách 2 cụm Otsu trên khoảng cách đầu ngón -> lòng bàn tay):")
         for n in FINGERS:
             if n not in th["thr"]:
@@ -245,8 +250,10 @@ def run_live(a, cfg):
             raise SystemExit(f"Chưa có file ngưỡng {tp}. Chạy trước với --source model --frames all --calib_thr")
         fstate = FingerState(load_thresholds(tp))
         wtrack = WristTracker(alpha=0.5 if a.ang_alpha is None else a.ang_alpha)
+    viewer = Viewer3D() if a.view3d else None
     t0, last = time.perf_counter(), 0.0
-    print("Nhấn q/ESC để thoát. " + ("Đang ước lượng độ lệch y trong 30 khung đầu (đặt tay yên trong tầm nhìn)..." if y_off is None else ""))
+    print("Nhấn q/ESC để thoát. " + ("Cửa sổ 3D: ← → ↑ ↓ (hoặc A D W S) xoay, +/- phóng to thu nhỏ, R đặt lại, V ẩn/hiện, kéo chuột để xoay. " if viewer else "")
+          + "" + ("Đang ước lượng độ lệch y trong 30 khung đầu (đặt tay yên trong tầm nhìn)..." if y_off is None else ""))
     while True:
         ok1, fs = cs_.read(); ok2, ft = ct_.read()
         if not (ok1 and ok2):
@@ -259,24 +266,29 @@ def run_live(a, cfg):
             calib.append(estimate_y_offset(top, side, pt, ps))
             if len(calib) >= 30:
                 y_off = float(np.median(calib)); print(f"Độ lệch gốc y: {y_off:.2f} cm")
-            xyz = None; r = None
+            xyz = None; r = None; state = None; wa = None
         else:
             r = fuse(top, side, pt, ps, ct, cs, y_off, a.thr)
             xyz = relative_to(r["xyz"], a.relative)
             state = fstate.update(r["xyz"], r["ok"]) if fstate is not None else None
+            wa = wtrack.update(r["xyz"], r["ok"]) if fstate is not None else None     # cập nhật MỌI khung (không phụ thuộc --print_hz)
             t = time.perf_counter() - t0
             write_rows(w, f"{t:.3f}", r, xyz, np.minimum(ct, cs))
             if a.print_hz <= 0 or t - last >= 1.0 / a.print_hz:
                 last = t
                 msg = " | ".join(f"{POINT_NAMES[k][:2]} {xyz[k, 0]:.1f},{xyz[k, 1]:.1f},{xyz[k, 2]:.1f}" for k in range(7))
                 if fstate is not None:
-                    wa = wtrack.update(r["xyz"], r["ok"])
                     msg = f"ngón {''.join(map(str, state))} | yaw {wa['yaw']:.0f} pitch {wa['pitch']:.0f} roll {wa['roll']:.0f}{'' if wa['roll_valid'] else '*'} | " + msg
                 print(msg, flush=True)
-        both = np.hstack([cv2.resize(draw(fs, ps, "cam bên (trái)", xyz, None if r is None else r["ok"]), (640, 360)),
-                          cv2.resize(draw(ft, pt, "cam trên", None, None if r is None else r["ok"]), (640, 360))])
+        both = np.hstack([cv2.resize(draw(fs, ps, "cam ben (trai)", xyz, None if r is None else r["ok"]), (640, 360)),
+                          cv2.resize(draw(ft, pt, "cam tren", None, None if r is None else r["ok"]), (640, 360))])
         cv2.imshow("3D (q de thoat)", both)
-        if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+        if viewer is not None:
+            viewer.show(xyz, None if r is None else r["ok"], state, wa)
+        k = cv2.waitKeyEx(1)
+        if viewer is not None and viewer.handle_key(k):
+            continue
+        if 0 <= k < 256 and k in (ord("q"), 27):
             break
     fh.close(); cs_.release(); ct_.release(); cv2.destroyAllWindows()
     print("Đã ghi:", path.resolve())
@@ -311,6 +323,7 @@ def main():
     ap.add_argument("--state", action="store_true", help="xuất trạng thái 5 ngón (1 = gập) + góc cổ tay (yaw/pitch/roll)")
     ap.add_argument("--thr_file", default=None, help="file ngưỡng ngón (mặc định out_dir\\finger_thr.json)")
     ap.add_argument("--ang_alpha", type=float, default=None, help="làm mượt góc cổ tay (0-1; 1 = không mượt). Mặc định: live 0.5, dữ liệu 1.0")
+    ap.add_argument("--view3d", action="store_true", help="live: mở thêm cửa sổ 3D (skeleton 7 điểm), xoay bằng ← → ↑ ↓ hoặc A D W S hoặc kéo chuột")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--print_hz", type=float, default=0.0, help="live: số lần in/giây (0 = mọi khung)")
     ap.add_argument("--out", default=None, help="file CSV (mặc định trong out_dir của config)")
