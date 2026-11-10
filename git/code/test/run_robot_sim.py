@@ -3,6 +3,9 @@
   # Trực tiếp từ hai webcam: thấy 2 camera (kèm điểm 2D) + cánh tay robot ảo; ghi lệnh điều khiển ra CSV
   python test\\run_robot_sim.py --ckpt ..\\data\\runs\\exp1\\best.pt --cam_side 0 --cam_top 1 --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317
 
+  # Duyệt từng cặp ảnh cam0/cam1 trong dữ liệu bằng NHÃN COCO (không mô hình, không camera): n/b cặp sau/trước, Space tự chạy, xoay góc nhìn
+  python test\\run_robot_sim.py --browse --frames all --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317
+
   # Phát lại từ file state3d.csv (do run_3d.py --state tạo ra) hoặc robot_cmd.csv: không cần camera
   python test\\run_robot_sim.py --replay ..\\..\\local\\out\\state3d.csv
 
@@ -30,7 +33,8 @@ import numpy as np
 from config import out_path
 from fusion3d import estimate_y_offset, fuse
 from hand_state import FINGERS, FingerState, WristTracker, _rx, _ry, _rz, load_thresholds
-from run_3d import build_cams, draw
+from config import Config
+from run_3d import browse_dataset, build_cams, draw
 from viewer3d import Viewer3D
 
 # ----------------------------------------------------------------------------------------------- kích thước (cm), cỡ tay người
@@ -289,6 +293,31 @@ def run_replay(a):
     cmd.close(); cv2.destroyAllWindows()
 
 
+# ----------------------------------------------------------------------------------------------- duyệt cặp ảnh bằng nhãn COCO
+class _SinkRobot:
+    def __init__(self, a):
+        self.view, self.cmd, self.vis = RobotView(), Command(a, write_csv=False), np.zeros(5)
+
+    def _ang(self, it):
+        w = it["ang"]
+        yaw, pitch, roll = self.cmd.apply(w["yaw"], w["pitch"], w["roll"])
+        return {"yaw": yaw, "pitch": pitch, "roll": roll, "roll_valid": w["roll_valid"]}
+
+    def on_change(self, it):
+        self.cmd.send(0.0, it["fingers"], self._ang(it))                        # chỉ gửi UDP khi có --udp
+
+    def show(self, it):
+        self.vis = smooth_flex(self.vis, it["fingers"])
+        self.view.show_robot(it["fingers"], self._ang(it), self.vis, f"frame {it['frame']} ({it['i'] + 1}/{it['n']})")
+
+    def handle_key(self, k):
+        return self.view.handle_key(k)
+
+
+def run_browse(a):
+    browse_dataset(a, Config(), _SinkRobot(a))
+
+
 # ----------------------------------------------------------------------------------------------- trực tiếp từ 2 webcam
 def run_live(a):
     from estimator import HandPoseEstimator
@@ -356,8 +385,11 @@ def run_live(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ckpt", help="best.pt (live)")
+    ap.add_argument("--browse", action="store_true", help="duyệt từng cặp ảnh cam0/cam1 trong dữ liệu bằng NHÃN COCO (không mô hình, không camera)")
+    ap.add_argument("--frames", default="all", help="browse: vd 100-140 hoặc 5,9,12 hoặc all")
+    ap.add_argument("--side_cam", default="cam0", help="browse: tên camera BÊN trong dữ liệu"); ap.add_argument("--top_cam", default="cam1")
     ap.add_argument("--replay", default=None, help="phát lại từ CSV (state3d.csv / robot_cmd.csv), không cần camera")
-    ap.add_argument("--fps", type=float, default=15.0, help="replay: số dòng/giây")
+    ap.add_argument("--fps", type=float, default=15.0, help="replay / browse (Space): số dòng hoặc cặp ảnh mỗi giây")
     ap.add_argument("--cam_side", type=int, default=0); ap.add_argument("--cam_top", type=int, default=1)
     ap.add_argument("--width", type=int, default=1280); ap.add_argument("--height", type=int, default=720)
     g = ap.add_argument_group("hình học camera (giống run_3d.py)")
@@ -377,11 +409,13 @@ def main():
     ap.add_argument("--print_hz", type=float, default=5.0, help="live: số lần in/giây (0 = mọi khung)")
     ap.add_argument("--out", default=None, help="file CSV lệnh điều khiển (mặc định out_dir\\robot_cmd.csv; replay chỉ ghi khi có --out)")
     a = ap.parse_args()
-    if a.replay:
+    if a.browse:
+        run_browse(a)
+    elif a.replay:
         run_replay(a)
     else:
         if not a.ckpt:
-            ap.error("cần --ckpt (live) hoặc --replay <file.csv>")
+            ap.error("cần --browse, --replay <file.csv> hoặc --ckpt (live)")
         run_live(a)
 
 

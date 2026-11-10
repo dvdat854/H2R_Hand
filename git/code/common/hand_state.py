@@ -31,6 +31,15 @@ def finger_dists(xyz: np.ndarray) -> np.ndarray:
     return np.linalg.norm(xyz[..., :5, :] - xyz[..., PALM:PALM + 1, :], axis=-1)
 
 
+def thumb_tip_dist(xyz: np.ndarray) -> np.ndarray:
+    """Khoảng cách từ đầu ngón cái tới đầu ngón gần nhất trong (trỏ, giữa, nhẫn). xyz (7,3) hoặc (N,7,3).
+    Khi ngón cái gập, đầu nó chạm/gần các đầu ngón khác (1-4 cm); khi duỗi hoặc dựng lên thì xa (>= 8 cm).
+    Tốt hơn khoảng cách tới lòng bàn tay (chênh gập/duỗi chỉ 7 so với 8 cm khi ngón cái dựng lên)."""
+    xyz = np.asarray(xyz, float)
+    d = np.linalg.norm(xyz[..., 1:4, :] - xyz[..., 0:1, :], axis=-1)
+    return d.min(axis=-1)
+
+
 def otsu_threshold(d: np.ndarray):
     """Ngưỡng tách 2 cụm cho dãy 1 chiều. Trả (ngưỡng, tâm cụm gập, tâm cụm duỗi, độ tách = chênh tâm / độ lệch chuẩn gộp)."""
     d = np.sort(np.asarray(d, float)[np.isfinite(d)])
@@ -48,7 +57,8 @@ def otsu_threshold(d: np.ndarray):
     return float(thr), float(lo.mean()), float(hi.mean()), float((hi.mean() - lo.mean()) / pooled)
 
 
-def fit_thresholds(D: np.ndarray, valid: np.ndarray | None = None, margin_frac: float = 0.05):
+def fit_thresholds(D: np.ndarray, valid: np.ndarray | None = None, margin_frac: float = 0.05, tip: np.ndarray | None = None,
+                   tip_valid: np.ndarray | None = None):
     """D (N,5) khoảng cách; valid (N,5) bool. Trả dict {thr: {ngón: cm}, margin: {ngón: cm}, info: {...}}."""
     out = {"thr": {}, "margin": {}, "info": {}}
     for i, n in enumerate(FINGERS):
@@ -60,6 +70,13 @@ def fit_thresholds(D: np.ndarray, valid: np.ndarray | None = None, margin_frac: 
         out["thr"][n] = round(thr, 2)
         out["margin"][n] = round(margin_frac * (m_hi - m_lo), 2)
         out["info"][n] = {"gap_mean": round(m_lo, 2), "duoi_mean": round(m_hi, 2), "do_tach": round(sep, 2), "n": int(len(d))}
+    if tip is not None:
+        d = tip if tip_valid is None else tip[tip_valid]
+        r = otsu_threshold(d)
+        if r is not None:
+            thr, m_lo, m_hi, sep = r
+            out["thumb_tip"] = {"thr": round(thr, 2), "margin": round(max(margin_frac * (m_hi - m_lo), 0.3), 2),
+                                "gap_mean": round(m_lo, 2), "duoi_mean": round(m_hi, 2), "do_tach": round(sep, 2), "n": int(len(d))}
     return out
 
 
@@ -72,21 +89,38 @@ def load_thresholds(path) -> dict:
 
 
 class FingerState:
-    """Bộ phân loại gập/duỗi có trễ. update(xyz, ok) -> vector nhị phân (5,) int (1 = gập)."""
+    """Bộ phân loại gập/duỗi có trễ. update(xyz, ok) -> vector nhị phân (5,) int (1 = gập).
+    - Ngón cái: nếu file ngưỡng có khoá "thumb_tip" thì dùng khoảng cách đầu ngón cái -> đầu ngón gần nhất (xem thumb_tip_dist),
+      ngược lại dùng khoảng cách tới lòng bàn tay như 4 ngón còn lại.
+    - Điểm KHÔNG hợp lệ (hai camera lệch y > ngưỡng): không giữ trạng thái mãi mãi; chỉ đổi khi khoảng cách vượt ngưỡng
+      thêm `untrusted_extra` cm (tức là rõ ràng), vì khoảng cách lúc này có thể sai vài cm."""
 
-    def __init__(self, th: dict):
+    def __init__(self, th: dict, untrusted_extra: float = 2.0):
         self.thr = np.array([th["thr"][n] for n in FINGERS], float)
         self.mar = np.array([th.get("margin", {}).get(n, 0.0) for n in FINGERS], float)
+        self.tip = th.get("thumb_tip")
+        self.extra = untrusted_extra
         self.state = None
 
-    def update(self, xyz, ok=None):
+    def _dists(self, xyz):
         d = finger_dists(xyz)
+        thr, mar = self.thr.copy(), self.mar.copy()
+        if self.tip:
+            d[0] = float(thumb_tip_dist(xyz)); thr[0] = self.tip["thr"]; mar[0] = self.tip.get("margin", 0.3)
+        return d, thr, mar
+
+    def update(self, xyz, ok=None):
+        d, thr, mar = self._dists(xyz)
+        okv = np.ones(7, bool) if ok is None else np.asarray(ok, bool)
+        trusted = okv[:5] & bool(okv[PALM])
+        if self.tip:
+            trusted[0] = bool(okv[0] and okv[1:4].all() and okv[PALM])
+        m = np.where(trusted, mar, mar + self.extra)                   # điểm kém tin cậy: cần vượt ngưỡng xa hơn mới đổi
         if self.state is None:
-            self.state = (d < self.thr).astype(int)
-        valid = np.ones(5, bool) if ok is None else np.asarray(ok, bool)[:5] & bool(np.asarray(ok, bool)[PALM])
-        flex = valid & (d < self.thr - self.mar)
-        ext = valid & (d > self.thr + self.mar)
-        self.state = np.where(flex, 1, np.where(ext, 0, self.state))      # vùng giữa + điểm không hợp lệ: giữ trạng thái cũ
+            self.state = (d < thr).astype(int)
+        flex = d < thr - m
+        ext = d > thr + m
+        self.state = np.where(flex, 1, np.where(ext, 0, self.state))   # vùng giữa: giữ trạng thái cũ
         return self.state.copy()
 
 

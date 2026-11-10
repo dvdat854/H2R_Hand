@@ -15,6 +15,11 @@
   python test\\run_3d.py --source model --ckpt ...\\best.pt --frames 100-140 --scale_top 0.0302 --scale_side 0.0317 --y_offset -0.40 --state
   (live: thêm --state; dùng file ngưỡng --thr_file, mặc định out_dir\\finger_thr.json)
 
+  # 5) DUYỆT TỪNG CẶP ẢNH cam0/cam1 bằng NHÃN COCO (không chạy mô hình, không cần camera): kiểm chứng công thức, xoay góc nhìn 3D
+  python test\\run_3d.py --browse --frames all --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317
+  Phím: n / ] / . / PageDown = cặp sau;  b / [ / , / PageUp = cặp trước;  N, B (chữ hoa) = nhảy 10 cặp;  Home/End = đầu/cuối;
+        Space = tự chạy;  ← → ↑ ↓ (A D W S), kéo chuột = xoay cửa sổ 3D;  + - = zoom;  R = đặt lại góc nhìn;  V = ẩn/hiện 3D;  q/ESC = thoát
+
 Kết quả: CSV (frame, điểm, x, y, z, phần dư y, hợp lệ) trong thư mục out của config; --plot lưu PNG 3 hình chiếu.
 Hệ trục: x sang TRÁI, y về TRƯỚC (dọc cẳng tay), z lên TRÊN, gốc = giao điểm hai trục quang học (đơn vị cm).
 Các số CẦN HIỆU CHUẨN (mặc định chỉ là ước lượng): --hfov (góc nhìn ngang camera), --dist (khoảng cách 50 cm),
@@ -294,6 +299,135 @@ def run_live(a, cfg):
     print("Đã ghi:", path.resolve())
 
 
+# ----------------------------------------------------------------------------------------------- duyệt cặp ảnh bằng nhãn COCO
+KEYS_NEXT = {ord("n"), ord("]"), ord("."), 2228224, 65366}       # n ] . PageDown
+KEYS_PREV = {ord("b"), ord("["), ord(","), 2162688, 65365}       # b [ , PageUp
+KEYS_HOME, KEYS_END = {2359296, 65360}, {2293760, 65367}
+
+
+def browse_dataset(a, cfg, sink):
+    """Duyệt từng cặp ảnh (cam bên / cam trên) trong dữ liệu bằng NHÃN COCO có sẵn: không chạy mô hình, không mở camera.
+    Với mỗi cặp: ghép 3D (fuse) -> trạng thái ngón (FingerState) + góc cổ tay (WristTracker), rồi giao cho `sink` hiển thị.
+    sink.show(item) vẽ cửa sổ 3D/robot; sink.handle_key(k) -> True nếu phím thuộc về cửa sổ đó (xoay, zoom...); sink.on_change(item) tuỳ chọn.
+    Mỗi cặp được tính ĐỘC LẬP (không nhớ trạng thái khung trước) nên cùng một cặp luôn cho cùng một kết quả dù đi tới hay lùi."""
+    pipe, pairs = pairs_from_dataset(a, cfg)
+    if not pairs:
+        raise SystemExit("Không có cặp ảnh cam0/cam1 nào khớp --frames")
+    frames = list(pairs)
+    n = len(frames)
+    P_side = np.array([pairs[f][0].kp for f in frames], float)
+    P_top = np.array([pairs[f][1].kp for f in frames], float)
+    r0 = pairs[frames[0]][0]
+    top, side = build_cams(a, r0.width, r0.height)
+    ones = np.ones(7)
+    y_off = a.y_offset
+    if y_off == "auto":
+        y_off = estimate_y_offset(top, side, P_top.reshape(-1, 2), P_side.reshape(-1, 2))
+        print(f"Độ lệch gốc y tự ước lượng: {y_off:.2f} cm  (dùng --y_offset {y_off:.2f} cho các lần sau)")
+    y_off = float(y_off)
+
+    tp = Path(a.thr_file) if a.thr_file else Path(out_path("finger_thr.json"))
+    if tp.exists():
+        th = load_thresholds(tp)
+        print("Ngưỡng ngón tay:", tp.resolve())
+    else:
+        import copy
+        a_all = copy.copy(a); a_all.frames = "all"                       # ngưỡng tính trên TOÀN BỘ dữ liệu, không chỉ đoạn --frames đang xem
+        _, pa = pairs_from_dataset(a_all, cfg)
+        Ps = np.array([v[0].kp for v in pa.values()], float); Pt = np.array([v[1].kp for v in pa.values()], float)
+        D, V, TP, TV = [], [], [], []
+        for j in range(len(Ps)):
+            r = fuse(top, side, Pt[j], Ps[j], ones, ones, y_off, a.thr)
+            D.append(finger_dists(r["xyz"])); V.append(r["ok"][:5] & r["ok"][5])
+            TP.append(float(thumb_tip_dist(r["xyz"]))); TV.append(bool(r["ok"][0] and r["ok"][1:4].all()))
+        th = fit_thresholds(np.array(D), np.array(V), tip=np.array(TP), tip_valid=np.array(TV))
+        print(f"Chưa có {tp.name}: tự tính ngưỡng ngón tay từ nhãn của {len(Ps)} cặp ảnh (chạy --calib_thr để lưu file).")
+    for nm, v in (("thumb", 8.0), ("index", 8.9), ("middle", 8.3), ("ring", 7.8), ("pinky", 7.3)):      # ngón nào thiếu dữ liệu: ngưỡng mặc định
+        if nm not in th["thr"]:
+            th["thr"][nm] = v; th.setdefault("margin", {})[nm] = 0.3
+            print(f"  (ngón {nm}: không đủ dữ liệu, dùng ngưỡng mặc định {v} cm)")
+
+    def compute(i):
+        f = frames[i]
+        rs, rt = pairs[f]
+        r = fuse(top, side, P_top[i], P_side[i], ones, ones, y_off, a.thr)
+        fingers = FingerState(th).update(r["xyz"], r["ok"])
+        ang = WristTracker(alpha=1.0).update(r["xyz"], r["ok"])
+        return {"i": i, "n": n, "frame": f, "xyz": r["xyz"], "ok": r["ok"], "res": r["res"], "fingers": fingers, "ang": ang,
+                "P_side": P_side[i], "P_top": P_top[i], "rec_side": rs, "rec_top": rt,
+                "img_side": cv2.cvtColor(pipe.read_image(rs), cv2.COLOR_RGB2BGR), "img_top": cv2.cvtColor(pipe.read_image(rt), cv2.COLOR_RGB2BGR)}
+
+    def cams_image(it):
+        ok = it["ok"]
+        both = np.hstack([cv2.resize(draw(it["img_side"], it["P_side"], f"{a.side_cam} ben (trai)", None, ok), (640, 360)),
+                          cv2.resize(draw(it["img_top"], it["P_top"], f"{a.top_cam} tren", None, ok), (640, 360))])
+        strip = np.full((64, 1280, 3), 30, np.uint8)
+        res = np.abs(it["res"])
+        ang = it["ang"]
+        lines = [f"frame {it['frame']}  ({it['i'] + 1}/{it['n']})   vis: {it['rec_side'].vis} / {it['rec_top'].vis}   "
+                 f"|y_tren - y_ben| trung vi {np.median(res):.2f} cm, lon nhat {res.max():.2f} cm, khop {int(it['ok'].sum())}/7",
+                 "n/b: cap sau/truoc   N/B: nhay 10   Home/End   Space: tu chay   xoay 3D: mui ten hoac A D W S, keo chuot   q: thoat"]
+        for j, t in enumerate(lines):
+            cv2.putText(strip, t, (10, 22 + 26 * j), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200) if j else (0, 220, 255), 1, cv2.LINE_AA)
+        return np.vstack([both, strip])
+
+    def report(it):
+        x, ang = it["xyz"], it["ang"]
+        print(f"frame {it['frame']} ({it['i'] + 1}/{it['n']}) | ngón {''.join(map(str, it['fingers']))} | yaw {ang['yaw']:.0f} pitch {ang['pitch']:.0f} "
+              f"roll {ang['roll']:.0f}{'' if ang['roll_valid'] else '*'} | " + " | ".join(f"{POINT_NAMES[k][:2]} {x[k, 0]:.1f},{x[k, 1]:.1f},{x[k, 2]:.1f}" for k in range(7))
+              + f" | res med {np.median(np.abs(it['res'])):.2f}", flush=True)
+
+    i, shown, playing, last = 0, -1, False, time.perf_counter()
+    print(f"{n} cặp ảnh. n/b: cặp sau/trước, N/B: nhảy 10, Home/End, Space: tự chạy, q/ESC: thoát.")
+    it = None
+    while True:
+        if shown != i:
+            it = compute(i); shown = i
+            report(it)
+            if hasattr(sink, "on_change"):
+                sink.on_change(it)
+        cv2.imshow("2 camera - nhan COCO", cams_image(it))
+        sink.show(it)
+        k = cv2.waitKeyEx(30)
+        if sink.handle_key(k):
+            continue
+        if playing and time.perf_counter() - last >= 1.0 / max(a.fps, 0.1):
+            last = time.perf_counter(); i = (i + 1) % n
+        if k in KEYS_NEXT:
+            i = (i + 1) % n
+        elif k in KEYS_PREV:
+            i = (i - 1) % n
+        elif k in (ord("N"),):
+            i = min(i + 10, n - 1)
+        elif k in (ord("B"),):
+            i = max(i - 10, 0)
+        elif k in KEYS_HOME:
+            i = 0
+        elif k in KEYS_END:
+            i = n - 1
+        elif k == ord(" "):
+            playing = not playing; last = time.perf_counter()
+        elif 0 <= k < 256 and k in (ord("q"), 27):
+            break
+    cv2.destroyAllWindows()
+
+
+class _Sink3D:
+    """Cửa sổ 3D skeleton cho browse_dataset."""
+    def __init__(self):
+        self.v = Viewer3D()
+
+    def show(self, it):
+        self.v.show(it["xyz"], it["ok"], it["fingers"], it["ang"])
+
+    def handle_key(self, k):
+        return self.v.handle_key(k)
+
+
+def run_browse(a, cfg):
+    browse_dataset(a, cfg, _Sink3D())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=["labels", "model", "live"], default="labels")
@@ -324,6 +458,8 @@ def main():
     ap.add_argument("--thr_file", default=None, help="file ngưỡng ngón (mặc định out_dir\\finger_thr.json)")
     ap.add_argument("--ang_alpha", type=float, default=None, help="làm mượt góc cổ tay (0-1; 1 = không mượt). Mặc định: live 0.5, dữ liệu 1.0")
     ap.add_argument("--view3d", action="store_true", help="live: mở thêm cửa sổ 3D (skeleton 7 điểm), xoay bằng ← → ↑ ↓ hoặc A D W S hoặc kéo chuột")
+    ap.add_argument("--browse", action="store_true", help="duyệt từng cặp ảnh cam0/cam1 trong dữ liệu bằng NHÃN COCO + cửa sổ 3D (không cần mô hình/camera)")
+    ap.add_argument("--fps", type=float, default=5.0, help="browse: tốc độ tự chạy (cặp/giây) khi nhấn Space")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--print_hz", type=float, default=0.0, help="live: số lần in/giây (0 = mọi khung)")
     ap.add_argument("--out", default=None, help="file CSV (mặc định trong out_dir của config)")
@@ -331,6 +467,10 @@ def main():
     if a.source in ("model", "live") and not a.ckpt:
         ap.error("--ckpt là bắt buộc với --source model/live")
     cfg = Config()
+    if a.browse:
+        if a.source != "labels":
+            ap.error("--browse chỉ dùng nhãn COCO: bỏ --source hoặc dùng --source labels")
+        return run_browse(a, cfg)
     run_live(a, cfg) if a.source == "live" else run_dataset(a, cfg)
 
 
