@@ -316,12 +316,117 @@ ngón 01100 | yaw 3 pitch -8 roll -90* | th x,y,z | in x,y,z | ... | wr x,y,z
 
 ---
 
+### Cửa sổ 3D (xem skeleton 7 điểm)
+
+Thêm `--view3d` vào lệnh chạy trực tiếp để mở thêm một cửa sổ **3D skeleton**: 7 điểm trong không gian (cm), nối cổ tay – lòng bàn tay – 5 đầu ngón, kèm 5 ô trạng thái ngón và ba góc cổ tay.
+
+```powershell
+python test\run_3d.py --source live --ckpt ..\data\runs\exp1\best.pt --cam_side 0 --cam_top 1 --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317 --state --view3d
+```
+
+Cách đọc cửa sổ:
+
+- **Chấm đặc** là điểm khớp giữa hai camera. **Vòng đỏ rỗng** là điểm không khớp (phần dư y vượt `--thr`), nên kém tin cậy.
+- Chấm càng to và nét càng dày thì càng gần người xem.
+- **Ô đặc** ở góc trên trái là ngón đang **gập**, ô rỗng là ngón duỗi (thứ tự T, I, M, R, P = cái, trỏ, giữa, nhẫn, út).
+- Dòng `yaw ... pitch ... roll ...` là ba góc cổ tay. Dấu `*` sau roll nghĩa là đang giữ giá trị cũ.
+
+Điều khiển (bấm khi cửa sổ 3D hoặc cửa sổ camera đang được chọn):
+
+| Phím / chuột | Tác dụng |
+|---|---|
+| `←` `→` hoặc `A` `D` | Xoay góc nhìn sang trái / phải |
+| `↑` `↓` hoặc `W` `S` | Xoay lên / xuống |
+| Kéo chuột trái | Xoay tự do |
+| `+` `-` hoặc cuộn chuột | Phóng to / thu nhỏ |
+| `R` | Về góc nhìn mặc định |
+| `V` | Ẩn / hiện cửa sổ 3D |
+| `q` hoặc `ESC` | Thoát |
+
+---
+
+### Duyệt ảnh trong dữ liệu bằng nhãn có sẵn (không cần mô hình, không cần camera)
+
+Chế độ `--browse` lấy **nhãn COCO** của từng cặp ảnh `cam0` / `cam1` trong dữ liệu, ghép thành 3D rồi hiện lên cửa sổ 3D. Vì không chạy mô hình nên mọi sai lệch đều do **công thức** (hiệu chuẩn, ghép 3D, ngưỡng ngón, góc cổ tay), rất thuận tiện để kiểm chứng.
+
+```powershell
+python test\run_3d.py --browse --frames all --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317
+```
+
+Cần có file ngưỡng `local\out\finger_thr.json` (bước 4 ở mục hiệu chuẩn). Nếu chưa có, chương trình dùng ngưỡng mặc định và trạng thái ngón chỉ mang tính tham khảo.
+
+`--frames` nhận `all`, một khoảng như `100-140`, hoặc danh sách như `5,9,12`.
+
+| Phím | Tác dụng |
+|---|---|
+| `n` `]` `.` `PageDown` | Cặp ảnh **sau** |
+| `b` `[` `,` `PageUp` | Cặp ảnh **trước** |
+| `N` `B` (chữ hoa) | Nhảy 10 cặp |
+| `Home` / `End` | Về đầu / cuối |
+| `Space` | Tự chạy (tốc độ `--fps`, mặc định 5 cặp/giây) |
+| `←` `→` `↑` `↓`, `A` `D` `W` `S`, kéo chuột | Xoay cửa sổ 3D |
+| `+` `-` | Phóng to / thu nhỏ |
+| `R` | Đặt lại góc nhìn |
+| `V` | Ẩn / hiện cửa sổ 3D |
+| `q` hoặc `ESC` | Thoát |
+
+Mỗi cặp ảnh được tính **độc lập** (không nhớ khung trước), nên góc roll của cặp này không bị ảnh hưởng bởi cặp trước.
+
+---
+
+### Cánh tay robot ảo
+
+`run_robot_sim.py` mô phỏng một cánh tay robot **chỉ dùng đúng dữ liệu sẽ gửi cho robot thật**: 5 bit gập/duỗi của ngón và ba góc cổ tay (yaw, pitch, roll). Không dùng toạ độ các điểm. Cánh tay ảo có kích thước xấp xỉ tay người (cẳng tay khoảng 28 cm, cổ tay đến đầu ngón giữa khoảng 18 cm). Cửa sổ hiển thị **hai camera** (kèm điểm 2D) và cánh tay ảo.
+
+**Điều kiện:** đã có `local\out\finger_thr.json` (bước 4 ở mục hiệu chuẩn).
+
+**1. Trực tiếp từ hai webcam:**
+
+```powershell
+python test\run_robot_sim.py --ckpt ..\data\runs\exp1\best.pt --cam_side 0 --cam_top 1 --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317
+```
+
+**2. Duyệt cặp ảnh trong dữ liệu bằng nhãn (không cần mô hình, không cần camera):**
+
+```powershell
+python test\run_robot_sim.py --browse --frames all --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317
+```
+
+Phím giống chế độ `--browse` của `run_3d.py` ở trên (`n`/`b` đổi cặp, `Space` tự chạy, xoay góc nhìn).
+
+**3. Phát lại từ file CSV (không cần camera):**
+
+```powershell
+python test\run_robot_sim.py --replay ..\..\local\out\state3d.csv
+```
+
+File `state3d.csv` do `run_3d.py --state` tạo ra; cũng phát lại được `robot_cmd.csv`. Nhấn `P` để tạm dừng, `--fps` đổi tốc độ.
+
+**Dữ liệu điều khiển xuất ra** (mỗi khung): `thumb index middle ring pinky` (0 hoặc 1, 1 = gập) và `yaw pitch roll` (độ).
+
+- Luôn ghi vào `local\out\robot_cmd.csv` (đổi bằng `--out`).
+- Gửi qua mạng khi thêm `--udp 127.0.0.1:9000`. Mỗi khung là một gói JSON:
+
+  ```json
+  {"fingers": [0, 1, 1, 0, 0], "yaw": 3.2, "pitch": -8.0, "roll": -90.0}
+  ```
+
+**Giới hạn góc.** Góc được cắt theo tầm vận động cổ tay người: yaw ±40°, pitch ±80° (roll không giới hạn). Số xuất ra là số **đã giới hạn**. Đổi bằng `--lim_yaw`, `--lim_pitch`, hoặc tắt hẳn bằng `--no_limit`. Các giá trị này là chọn của tác giả, hãy chỉnh theo robot thật.
+
+Điều khiển cửa sổ robot: `← → ↑ ↓` (hoặc `A D W S`) hoặc kéo chuột để xoay, `+` `-` phóng to / thu nhỏ, `R` đặt lại, `V` ẩn / hiện, `q` hoặc `ESC` thoát.
+
+Các tham số hiệu chuẩn camera (`--scale_top`, `--scale_side`, `--y_offset`, `--top_axes`, `--side_axes`, `--thr`) **giống hệt** `run_3d.py`; hãy dùng đúng giá trị bạn đã hiệu chuẩn ở trên.
+
+---
+
 ## 10. Giới hạn đã biết
 
 - Mô hình 2D hay nhầm ngón cái với ngón út khi bàn tay dựng đứng (camera trên nhìn dọc theo ngón tay). Khi đó roll không đáng tin.
 - Hệ số cm/pixel là cố định (mô hình trực giao), nên đúng nhất khi tay ở khoảng 50 cm và không dịch chuyển nhiều theo chiều sâu.
 - Yaw và pitch tính từ vector cổ tay – lòng bàn tay (khoảng 5 cm) nên nhạy với sai số; thường nhỏ hơn góc thật.
 - Ngưỡng ngón tay và hệ số hiệu chuẩn phụ thuộc vào bàn tay và cách đặt camera. Mỗi người dùng nên hiệu chuẩn lại.
+- Cánh tay ảo chỉ nhận **5 bit ngón và 3 góc**. Nếu `roll` đang giữ giá trị cũ (dấu `*`) thì robot ảo cũng giữ nguyên góc đó.
+- Giới hạn yaw ±40° / pitch ±80° là giá trị ước lượng theo tầm vận động cổ tay người, chưa gắn với một robot cụ thể.
 
 ---
 
@@ -338,6 +443,11 @@ ngón 01100 | yaw 3 pitch -8 roll -90* | th x,y,z | in x,y,z | ... | wr x,y,z
 | VS Code báo vàng `Import "config" could not be resolved` | Đặt `.vscode\settings.json` ở thư mục gốc `H2R_Hand` với `python.analysis.extraPaths` trỏ vào `git/code/common` |
 | Hai webcam không mở được hoặc bị đổi chỗ | Hoán đổi `--cam_side` và `--cam_top`, thử chỉ số khác (0, 1, 2) |
 | Chạy trên máy không có GPU | Sửa `requirements.txt`: bỏ dòng `--extra-index-url` và bản `+cu128` của `torch`/`torchvision`, cài bản CPU; huấn luyện sẽ rất chậm |
+| Cửa sổ 3D không hiện | Thêm `--view3d` (chỉ áp dụng cho `--source live`). Nếu đã bấm `V` thì bấm `V` lần nữa để hiện lại |
+| Phím mũi tên không xoay | Bấm chuột vào cửa sổ 3D hoặc cửa sổ camera trước. Dùng `A D W S` thay thế |
+| Chữ trong cửa sổ không có dấu | Bình thường: OpenCV không vẽ được tiếng Việt nên nhãn viết không dấu |
+| `--browse` báo không có ngưỡng ngón | Chạy `--calib_thr` (mục 9, bước 4) để tạo `finger_thr.json` |
+| Robot sim live không chạy | Kiểm tra đã có `finger_thr.json` và `--ckpt` trỏ đúng `best.pt` |
 
 ---
 
