@@ -15,6 +15,7 @@ Dữ liệu điều khiển xuất ra (mỗi khung): thumb index middle ring pin
 Dấu: yaw > 0 lệch sang TRÁI; pitch > 0 bàn tay ngẩng LÊN; roll = 0 lòng bàn tay úp, ±180 ngửa, -90 tư thế bắt tay.
 Cánh tay ảo cỡ tay người (cổ tay -> đầu ngón giữa ~18 cm, cẳng tay ~28 cm). Góc được giới hạn theo tầm vận động cổ tay người
 (--lim_pitch 80 --lim_yaw 40; --no_limit để tắt), số xuất ra là số đã giới hạn.
+Thêm --view3d: mở thêm cửa sổ skeleton 3D (7 điểm, 5 ô ngón, góc cổ tay) cạnh cánh tay ảo (live và --browse); phím xoay/zoom áp dụng cho cả hai cửa sổ.
 Cửa sổ robot: ← → ↑ ↓ (A D W S) hoặc kéo chuột để xoay, +/- phóng to, R đặt lại, V ẩn/hiện; q hoặc ESC thoát; replay: P tạm dừng.
 """
 import sys
@@ -253,6 +254,19 @@ def smooth_flex(vis, target, k=0.35):
     return vis + (np.asarray(target, float) - vis) * k                          # ngón gập/duỗi mượt (chỉ để hiển thị)
 
 
+def make_skeleton(a):
+    """Cửa sổ skeleton 3D (7 điểm) đi kèm cánh tay ảo khi có --view3d; không có thì trả None."""
+    return Viewer3D(name="3D skeleton") if getattr(a, "view3d", False) else None
+
+
+def keys_both(view, skel, k):
+    """Chuyển phím cho cả cửa sổ robot và cửa sổ skeleton (xoay / zoom / R / V áp dụng cho cả hai)."""
+    used = view.handle_key(k)
+    if skel is not None:
+        used = skel.handle_key(k) or used
+    return used
+
+
 def cams_panel(text):
     img = np.full((360, 1280, 3), 30, np.uint8)
     cv2.putText(img, text, (20, 190), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (170, 170, 170), 2, cv2.LINE_AA)
@@ -266,6 +280,8 @@ def run_replay(a):
         raise SystemExit("File CSV rỗng")
     cmd = Command(a, write_csv=bool(a.out))
     view = RobotView()
+    if getattr(a, "view3d", False):
+        print("Lưu ý: --view3d không dùng được với --replay (file CSV không có toạ độ 7 điểm).")
     vis, i, paused = np.zeros(5), 0, False
     dt = 1.0 / a.fps
     print("Phát lại", len(rows), "dòng. P tạm dừng, q/ESC thoát.")
@@ -297,6 +313,7 @@ def run_replay(a):
 class _SinkRobot:
     def __init__(self, a):
         self.view, self.cmd, self.vis = RobotView(), Command(a, write_csv=False), np.zeros(5)
+        self.skel = make_skeleton(a)
 
     def _ang(self, it):
         w = it["ang"]
@@ -309,9 +326,11 @@ class _SinkRobot:
     def show(self, it):
         self.vis = smooth_flex(self.vis, it["fingers"])
         self.view.show_robot(it["fingers"], self._ang(it), self.vis, f"frame {it['frame']} ({it['i'] + 1}/{it['n']})")
+        if self.skel is not None:
+            self.skel.show(it["xyz"], it["ok"], it["fingers"], it["ang"])
 
     def handle_key(self, k):
-        return self.view.handle_key(k)
+        return keys_both(self.view, self.skel, k)
 
 
 def run_browse(a):
@@ -336,10 +355,11 @@ def run_live(a):
             raise SystemExit(f"Không mở được camera {idx}")
         return cap
     cs_, ct_ = open_cam(a.cam_side), open_cam(a.cam_top)
-    cmd, view = Command(a), RobotView()
+    cmd, view, skel = Command(a), RobotView(), make_skeleton(a)
+    xyz = okp = None
     top = side = None
     y_off = None if a.y_offset == "auto" else float(a.y_offset)
-    calib, vis = [], np.zeros(5)
+    calib, vis, raw_ang = [], np.zeros(5), None
     fingers, ang = [0] * 5, {"yaw": 0.0, "pitch": 0.0, "roll": 0.0, "roll_valid": False}
     t0, last = time.perf_counter(), 0.0
     print("q/ESC để thoát. " + ("Đang ước lượng độ lệch y trong 30 khung đầu (đặt tay yên)..." if y_off is None else ""))
@@ -360,10 +380,12 @@ def run_live(a):
         else:
             r = fuse(top, side, pt, ps, ct, cs, y_off, a.thr)
             okm = r["ok"]
+            xyz, okp = r["xyz"], r["ok"]
             fingers = fstate.update(r["xyz"], r["ok"])
             w = wtrack.update(r["xyz"], r["ok"])
             yaw, pitch, roll = cmd.apply(w["yaw"], w["pitch"], w["roll"])
             ang = {"yaw": yaw, "pitch": pitch, "roll": roll, "roll_valid": w["roll_valid"]}
+            raw_ang = w
             t = time.perf_counter() - t0
             cmd.send(t, fingers, ang)
             if a.print_hz <= 0 or t - last >= 1.0 / a.print_hz:
@@ -374,8 +396,10 @@ def run_live(a):
                           cv2.resize(draw(ft, pt, "cam1 tren", None, okm), (640, 360))])
         cv2.imshow("2 camera", both)
         view.show_robot(fingers, ang, vis, note)
+        if skel is not None:
+            skel.show(xyz, okp, fingers, raw_ang if xyz is not None else None)
         k = cv2.waitKeyEx(1)
-        if view.handle_key(k):
+        if keys_both(view, skel, k):
             continue
         if 0 <= k < 256 and k in (ord("q"), 27):
             break
@@ -406,6 +430,7 @@ def main():
     ap.add_argument("--lim_yaw", type=float, default=40.0); ap.add_argument("--lim_pitch", type=float, default=80.0)
     ap.add_argument("--no_limit", action="store_true", help="không giới hạn yaw/pitch theo tầm vận động cổ tay người")
     ap.add_argument("--udp", default=None, help="gửi JSON mỗi khung tới host:port, ví dụ 127.0.0.1:9000")
+    ap.add_argument("--view3d", action="store_true", help="mở thêm cửa sổ skeleton 3D (7 điểm) cạnh cánh tay ảo (live và --browse)")
     ap.add_argument("--print_hz", type=float, default=5.0, help="live: số lần in/giây (0 = mọi khung)")
     ap.add_argument("--out", default=None, help="file CSV lệnh điều khiển (mặc định out_dir\\robot_cmd.csv; replay chỉ ghi khi có --out)")
     a = ap.parse_args()
