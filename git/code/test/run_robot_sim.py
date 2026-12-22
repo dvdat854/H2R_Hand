@@ -15,12 +15,17 @@ Dữ liệu điều khiển xuất ra (mỗi khung): thumb index middle ring pin
 Dấu: yaw > 0 lệch sang TRÁI; pitch > 0 bàn tay ngẩng LÊN; roll = 0 lòng bàn tay úp, ±180 ngửa, -90 tư thế bắt tay.
 Cánh tay ảo cỡ tay người (cổ tay -> đầu ngón giữa ~18 cm, cẳng tay ~28 cm). Góc được giới hạn theo tầm vận động cổ tay người
 (--lim_pitch 80 --lim_yaw 40; --no_limit để tắt), số xuất ra là số đã giới hạn.
+Gửi Arduino: thêm --com COM5 (hoặc --com dry để chỉ in lệnh): ngón '<n><a>' (1 út ... 5 cái; a 1 = gập), số ngón (đảo trạng thái, 1 út ... 5 cái), 'fbbb' / 'rccc' (010-170), 's0..s1300' quay cổ tay (0 úp, 1300 ngửa); xem hand_control.ino.
 Thêm --view3d: mở thêm cửa sổ skeleton 3D (7 điểm, 5 ô ngón, góc cổ tay) cạnh cánh tay ảo (live và --browse); phím xoay/zoom áp dụng cho cả hai cửa sổ.
 Cửa sổ robot: ← → ↑ ↓ (A D W S) hoặc kéo chuột để xoay, +/- phóng to, R đặt lại, V ẩn/hiện; q hoặc ESC thoát; replay: P tạm dừng.
 """
 import sys
 from pathlib import Path
 sys.path.insert(0, str(next(p / "common" for p in Path(__file__).resolve().parents if (p / "common").is_dir())))
+for _p in Path(__file__).resolve().parents:                                       # arduino_link.py nằm ở code\control\arduino
+    if (_p / "control" / "arduino").is_dir():
+        sys.path.insert(0, str(_p / "control" / "arduino"))
+        break
 
 import argparse
 import csv
@@ -37,6 +42,7 @@ from hand_state import FINGERS, FingerState, WristTracker, _rx, _ry, _rz, load_t
 from config import Config
 from run_3d import browse_dataset, build_cams, draw
 from viewer3d import Viewer3D
+from arduino_link import ArduinoController
 
 # ----------------------------------------------------------------------------------------------- kích thước (cm), cỡ tay người
 PALM_L = 8.5                                   # cổ tay -> hàng khớp đốt bàn tay
@@ -230,8 +236,14 @@ class Command:
         if a.udp:
             host, port = a.udp.rsplit(":", 1)
             self.sock, self.addr = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port))
+        self.ard, self.raw = None, None
+        if getattr(a, "com", None):                                              # gửi xuống Arduino qua cổng COM
+            self.ard = ArduinoController(a.com, a.baud, a.lim_yaw, a.lim_pitch, a.com_invert, a.com_dz, a.com_min_dt, dz_s=a.com_dz_s,
+                                       noise=a.com_noise, jump=a.com_jump, relock=a.com_relock, center_after=a.com_center_after,
+                                       finger_stable=a.com_finger_stable)
 
     def apply(self, yaw, pitch, roll):
+        self.raw = (yaw, pitch, roll)                                            # góc thô (chưa kẹp) cho bộ chống nhiễu của Arduino
         if self.lim:
             yaw, pitch = float(np.clip(yaw, -self.lim[0], self.lim[0])), float(np.clip(pitch, -self.lim[1], self.lim[1]))
         return yaw, pitch, roll
@@ -243,8 +255,15 @@ class Command:
             msg = {"t": round(t, 3), "fingers": [int(v) for v in fingers], "yaw": round(ang["yaw"], 1), "pitch": round(ang["pitch"], 1),
                    "roll": round(ang["roll"], 1), "roll_valid": bool(ang["roll_valid"])}
             self.sock.sendto(json.dumps(msg).encode(), self.addr)
+        if self.ard:
+            raw = dict(ang)
+            if getattr(self, "raw", None) is not None:
+                raw["yaw"], raw["pitch"], raw["roll"] = self.raw
+            self.ard.update(fingers, raw)
 
     def close(self):
+        if self.ard:
+            self.ard.close()
         if self.fh:
             self.fh.close()
             print("Đã ghi lệnh điều khiển:", self.path.resolve())
@@ -430,6 +449,19 @@ def main():
     ap.add_argument("--lim_yaw", type=float, default=40.0); ap.add_argument("--lim_pitch", type=float, default=80.0)
     ap.add_argument("--no_limit", action="store_true", help="không giới hạn yaw/pitch theo tầm vận động cổ tay người")
     ap.add_argument("--udp", default=None, help="gửi JSON mỗi khung tới host:port, ví dụ 127.0.0.1:9000")
+    g2 = ap.add_argument_group("gửi xuống Arduino qua COM (xem arduino_link.py)")
+    g2.add_argument("--com", default=None, help="cổng COM của Arduino, ví dụ COM5; 'dry' = chỉ in lệnh, không cần Arduino")
+    g2.add_argument("--baud", type=int, default=9600, help="phải khớp Serial.begin trong hand_control.ino (9600)")
+    g2.add_argument("--com_invert", default="", help="đảo chiều: chứa yaw / pitch / roll, ví dụ yaw,roll")
+    g2.add_argument("--com_dz", type=int, default=2, help="vùng chết: chỉ gửi f/r/s khi giá trị đổi từ ngần này đơn vị trở lên")
+    g2.add_argument("--com_dz_s", type=int, default=14, help="vùng chết cho lệnh s (0..1300): chỉ gửi khi đổi từ ngần này trở lên (14 ~ 2 độ bàn tay)")
+    g2.add_argument("--com_noise", choices=["off", "skip", "center"], default="skip",
+                    help="chống nhiễu: skip = bỏ qua mẫu nhảy quá lớn / ngoài biên; center = thêm: nhiễu kéo dài thì chạy về giữa; off = tắt")
+    g2.add_argument("--com_jump", type=float, default=50.0, help="nhảy tối đa (độ) giữa hai khung của pitch/yaw (roll: 2.4 lần); lớn hơn = nhiễu")
+    g2.add_argument("--com_relock", type=int, default=6, help="số khung ổn định liên tiếp để chấp nhận một cú nhảy lớn là chuyển động thật")
+    g2.add_argument("--com_center_after", type=int, default=10, help="(chế độ center) số khung nhiễu liên tiếp thì chạy về giữa")
+    g2.add_argument("--com_finger_stable", type=int, default=3, help="số khung liên tiếp trạng thái ngón phải ổn định mới gửi")
+    g2.add_argument("--com_min_dt", type=float, default=0.05, help="giây tối thiểu giữa hai lệnh cùng một động cơ")
     ap.add_argument("--view3d", action="store_true", help="mở thêm cửa sổ skeleton 3D (7 điểm) cạnh cánh tay ảo (live và --browse)")
     ap.add_argument("--print_hz", type=float, default=5.0, help="live: số lần in/giây (0 = mọi khung)")
     ap.add_argument("--out", default=None, help="file CSV lệnh điều khiển (mặc định out_dir\\robot_cmd.csv; replay chỉ ghi khi có --out)")
