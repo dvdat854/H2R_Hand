@@ -239,7 +239,7 @@ class Command:
         self.ard, self.raw = None, None
         if getattr(a, "com", None):                                              # gửi xuống Arduino qua cổng COM
             self.ard = ArduinoController(a.com, a.baud, a.lim_yaw, a.lim_pitch, a.com_invert, a.com_dz, a.com_min_dt, dz_s=a.com_dz_s,
-                                       noise=a.com_noise, jump=a.com_jump, relock=a.com_relock, center_after=a.com_center_after,
+                                       hand_frame=(a.com_frame == "hand"), noise=a.com_noise, jump=a.com_jump, relock=a.com_relock, center_after=a.com_center_after,
                                        finger_stable=a.com_finger_stable)
 
     def apply(self, yaw, pitch, roll):
@@ -452,9 +452,11 @@ def main():
     g2 = ap.add_argument_group("gửi xuống Arduino qua COM (xem arduino_link.py)")
     g2.add_argument("--com", default=None, help="cổng COM của Arduino, ví dụ COM5; 'dry' = chỉ in lệnh, không cần Arduino")
     g2.add_argument("--baud", type=int, default=9600, help="phải khớp Serial.begin trong hand_control.ino (9600)")
-    g2.add_argument("--com_invert", default="", help="đảo chiều: chứa yaw / pitch / roll, ví dụ yaw,roll")
+    g2.add_argument("--com_invert", default="pitch", help="đảo chiều servo: pitch = f, yaw = r, roll = s; ví dụ pitch,yaw. Mặc định pitch (đã đảo f). Muốn không đảo gì: --com_invert none")
     g2.add_argument("--com_dz", type=int, default=2, help="vùng chết: chỉ gửi f/r/s khi giá trị đổi từ ngần này đơn vị trở lên")
     g2.add_argument("--com_dz_s", type=int, default=14, help="vùng chết cho lệnh s (0..1300): chỉ gửi khi đổi từ ngần này trở lên (14 ~ 2 độ bàn tay)")
+    g2.add_argument("--com_frame", choices=["hand", "world"], default="hand",
+                    help="hand (mặc định): f, r tính trong hệ bàn tay quay theo roll (úp / ngửa cho số đo ngược nhau); world: dùng thẳng pitch/yaw thế giới")
     g2.add_argument("--com_noise", choices=["off", "skip", "center"], default="skip",
                     help="chống nhiễu: skip = bỏ qua mẫu nhảy quá lớn / ngoài biên; center = thêm: nhiễu kéo dài thì chạy về giữa; off = tắt")
     g2.add_argument("--com_jump", type=float, default=50.0, help="nhảy tối đa (độ) giữa hai khung của pitch/yaw (roll: 2.4 lần); lớn hơn = nhiễu")

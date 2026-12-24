@@ -10,6 +10,12 @@ Giao thức CỦA SKETCH (9600 baud, mỗi lệnh kết thúc bằng '\\n', mỗ
   "sXXXX"   động cơ bước quay cổ tay, XXXX = góc (độ) so với home, 0..1300:  s0 = LÒNG BÀN TAY ÚP (home), s1300 = NGỬA (180 độ bàn tay).
             Sketch BỎ QUA lệnh s khi động cơ đang chạy (trả "BAN") -> class chỉ gửi s mới sau khi nhận "XONG" của lệnh trước.
 Roll của chương trình nhận dạng: 0 = úp, -90 = bắt tay, ±180 = ngửa  ->  s = 0 (úp), 650 (bắt tay), 1300 (ngửa). Quay ngược: --com_invert roll.
+KHUNG TOẠ ĐỘ CỦA f, r (hand_frame=True, mặc định): hai servo f, r gắn SAU động cơ quay cổ tay nên quay theo roll. Góc yaw/pitch đo được là
+  trong hệ thế giới (pitch > 0 = ngẩng lên trời, yaw > 0 = lệch sang trái), nên phải xoay ngược theo roll để ra góc trong hệ bàn tay:
+      v_thế_giới = (sin yaw, cos yaw cos pitch, cos yaw sin pitch);   v_bàn_tay = Ry(-roll) . v_thế_giới
+      f = atan2(vz', vy'),   r = atan2(vx', hypot(vy', vz'))
+  Hệ quả: úp (roll 0) thì f, r = pitch, yaw; ngửa (roll ±180) thì f, r = -pitch, -yaw (ngược hẳn); bắt tay (roll -90) thì "ngẩng lên trời"
+  thành gập trái/phải của cổ tay (r) và "lệch trái" thành gập lên/xuống (f). hand_frame=False (--com_frame world): dùng thẳng pitch/yaw thế giới.
 CHỐNG NHIỄU (lớp NoiseGuard, áp dụng lên góc THÔ trước khi quy đổi):
   - Mẫu nhiễu = góc pitch/yaw vượt ngoài ±1.5 lần giới hạn, hoặc nhảy quá --com_jump độ (roll: 2.4 lần) so với giá trị đã chấp nhận ở khung trước.
   - Mẫu nhiễu bị BỎ QUA (giữ nguyên giá trị cũ, không gửi lệnh mới). Nhảy lớn mà các khung sau ổn định ở giá trị mới
@@ -22,11 +28,20 @@ Khi mở cổng, Arduino tự reset rồi về home (chặn đến khi chạm c�
 """
 from __future__ import annotations
 
+import math
 import time
 
 FINGER_IDS = [5, 4, 3, 2, 1]               # thứ tự đầu vào (cái, trỏ, giữa, nhẫn, út) -> số hiệu ngón trong sketch (út = 1 ... cái = 5)
 SERVO_MIN, SERVO_MAX = 10, 170
 WRIST_MAX = 1300                            # s0 = ngửa ... s1300 = úp (180 độ bàn tay)
+
+
+def world_to_hand(yaw: float, pitch: float, roll: float) -> tuple[float, float]:
+    """(yaw, pitch) trong hệ thế giới + roll -> (yaw, pitch) trong hệ bàn tay quay theo roll (độ). Roll 0 -> không đổi."""
+    yw, pt, th = math.radians(yaw), math.radians(pitch), -math.radians(roll)
+    x, y, z = math.sin(yw), math.cos(yw) * math.cos(pt), math.cos(yw) * math.sin(pt)
+    x2, z2 = math.cos(th) * x + math.sin(th) * z, -math.sin(th) * x + math.cos(th) * z        # Ry(-roll)
+    return math.degrees(math.atan2(x2, math.hypot(y, z2))), math.degrees(math.atan2(z2, y))
 
 
 def _wrap(d: float) -> float:
@@ -87,9 +102,9 @@ class NoiseGuard:
 
 class ArduinoController:
     def __init__(self, port: str, baud: int = 9600, lim_yaw: float = 40.0, lim_pitch: float = 80.0,
-                 invert: str = "", dz: int = 2, min_dt: float = 0.05, dz_s: int = 14, wrist_max: int = WRIST_MAX,
+                 invert: str = "pitch", dz: int = 2, min_dt: float = 0.05, dz_s: int = 14, wrist_max: int = WRIST_MAX,
                  finger_dt: float = 0.3, s_timeout: float = 12.0, boot_timeout: float = 30.0,
-                 noise: str = "skip", jump: float = 50.0, relock: int = 6, center_after: int = 10, finger_stable: int = 3,
+                 hand_frame: bool = True, noise: str = "skip", jump: float = 50.0, relock: int = 6, center_after: int = 10, finger_stable: int = 3,
                  terminator: str = "\n", verbose: bool = True, serial_obj=None):
         """port: 'COM5' ... hoặc 'dry' (chỉ in lệnh, không cần Arduino). invert: chuỗi chứa yaw / pitch / roll để đảo chiều."""
         self.lim_yaw, self.lim_pitch, self.wrist_max = float(lim_yaw), float(lim_pitch), int(wrist_max)
@@ -100,6 +115,7 @@ class ArduinoController:
         self.fstate = {fid: 0 for fid in FINGER_IDS}      # trạng thái từng ngón mà Arduino đang giữ (0 = mở sau khi khởi động)
         self.last: dict[str, int] = {}                    # giá trị f, r, s đã gửi gần nhất
         self.t_last: dict[str, float] = {}
+        self.hand_frame = bool(hand_frame)
         self.s_busy, self.s_t = False, 0.0
         self.guard = None if noise == "off" else NoiseGuard(self.lim_yaw, self.lim_pitch, noise, jump, relock, center_after)
         self.finger_stable, self.fcnt = max(1, int(finger_stable)), {fid: 0 for fid in FINGER_IDS}
@@ -193,7 +209,10 @@ class ArduinoController:
         self._poll()
         now = time.perf_counter()
         if self.guard is not None:
-            ang = self.guard.filter(ang)                          # chống nhiễu trên góc thô
+            ang = self.guard.filter(ang)                          # chống nhiễu trên góc thô (hệ thế giới)
+        if self.hand_frame:                                       # f, r quay theo roll: đổi sang hệ bàn tay
+            ang = dict(ang)
+            ang["yaw"], ang["pitch"] = world_to_hand(ang["yaw"], ang["pitch"], ang["roll"])
         tg, sent = self.targets(fingers, ang), []
         for fid in FINGER_IDS:                                    # ngón: sketch ĐẢO trạng thái nên chỉ gửi khi cần đổi, và phải ổn định vài khung
             want = tg[f"n{fid}"]
@@ -203,9 +222,6 @@ class ArduinoController:
         for key, fmt in (("f", "f{:03d}"), ("r", "r{:03d}")):    # servo cổ tay
             v, prev = tg[key], self.last.get(key)
             if prev is None or (abs(v - prev) >= self.dz and now - self.t_last.get(key, 0.0) >= self.min_dt):
-                if key == "f":
-                    v_clamped = max(10, min(170, v))
-                    v = 180 - v_clamped
                 self._write(fmt.format(v)); self.last[key], self.t_last[key] = v, now; sent.append(fmt.format(v))
         if "s" in tg:                                             # động cơ bước: chỉ gửi khi rảnh
             if self.s_busy and now - self.s_t > self.s_timeout:
@@ -237,7 +253,7 @@ class ArduinoController:
 
 if __name__ == "__main__":                              # kiểm thử nhanh không cần Arduino
     ang = lambda y, p, r, v=True: {"yaw": y, "pitch": p, "roll": r, "roll_valid": v}
-    c = ArduinoController("dry", verbose=False, noise="off", finger_stable=1)
+    c = ArduinoController("dry", verbose=False, invert="", noise="off", finger_stable=1)
     t = c.targets([1, 0, 0, 1, 1], ang(0, 0, 0))              # [cái, trỏ, giữa, nhẫn, út]
     assert [t[f"n{i}"] for i in (5, 4, 3, 2, 1)] == [1, 0, 0, 1, 1] and (t["f"], t["r"], t["s"]) == (90, 90, 0), t
     assert c.yaw_value(40) == 170 and c.yaw_value(-40) == 10 and c.pitch_value(-80) == 10 and c.pitch_value(99) == 170
@@ -247,14 +263,33 @@ if __name__ == "__main__":                              # kiểm thử nhanh kh�
     c2 = ArduinoController("dry", verbose=False, invert="roll,pitch", noise="off")
     assert c2.roll_value(-90) == 650 and c2.roll_value(0) == 1300 and c2.pitch_value(80) == 10
     # ngón: gửi số ngón chỉ khi ĐỔI trạng thái (sketch đảo trạng thái)
-    c = ArduinoController("dry", verbose=False, min_dt=0.0, finger_dt=0.0, noise="off", finger_stable=1)
+    c = ArduinoController("dry", verbose=False, invert="", min_dt=0.0, finger_dt=0.0, noise="off", finger_stable=1)
     n1 = c.update([0, 0, 0, 0, 0], ang(0, 0, 0)); n2 = c.update([1, 0, 0, 0, 1], ang(0, 0, 0))
     n3 = c.update([1, 0, 0, 0, 1], ang(0, 0, 0)); n4 = c.update([0, 0, 0, 0, 1], ang(10, 0, 0))
     assert n1 == ["f090", "r090", "s0"] and n2 == ["5", "1"] and n3 == [] and n4 == ["5", "r110"], (n1, n2, n3, n4)
     # chống nhiễu ngón: phải ổn định 3 khung
-    c = ArduinoController("dry", verbose=False, min_dt=0.0, finger_dt=0.0, noise="off", finger_stable=3)
+    c = ArduinoController("dry", verbose=False, invert="", min_dt=0.0, finger_dt=0.0, noise="off", finger_stable=3)
     r = [c.update(f, ang(0, 0, 0)) for f in ([1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0])]
     assert [x for x in r[1:3] if "5" in x] == [] and "5" in r[4], r                        # nhấp nháy 1 khung: không đảo; ổn định 3 khung: đảo
+    # khung bàn tay: úp giữ nguyên, ngửa đảo dấu, bắt tay đổi vai trò f <-> r
+    y, p = world_to_hand(10, 30, 0); assert abs(y - 10) < 1e-9 and abs(p - 30) < 1e-9
+    y, p = world_to_hand(10, 30, 180); assert abs(y + 10) < 1e-9 and abs(p + 30) < 1e-9, (y, p)
+    y, p = world_to_hand(0, 30, -90); assert abs(y - 30) < 1e-9 and abs(p) < 1e-9, (y, p)
+    y, p = world_to_hand(0, 30, 90); assert abs(y + 30) < 1e-9 and abs(p) < 1e-9, (y, p)
+    y, p = world_to_hand(25, 0, -90); assert abs(y) < 1e-9 and abs(p + 25) < 1e-9, (y, p)
+    import random                                           # khứ hồi: servo (f, r) trong hệ bàn tay -> thế giới (Ry(roll)) -> world_to_hand ra lại (f, r)
+    for _ in range(200):
+        fl, rl, rol = random.uniform(-80, 80), random.uniform(-40, 40), random.uniform(-180, 180)
+        a_, b_ = math.radians(rl), math.radians(fl)
+        x, yy, z = math.sin(a_), math.cos(a_) * math.cos(b_), math.cos(a_) * math.sin(b_)
+        th = math.radians(rol); xw, zw = math.cos(th) * x + math.sin(th) * z, -math.sin(th) * x + math.cos(th) * z
+        yaw_w, pitch_w = math.degrees(math.atan2(xw, math.hypot(yy, zw))), math.degrees(math.atan2(zw, yy))
+        r2, f2 = world_to_hand(yaw_w, pitch_w, rol)
+        assert abs(r2 - rl) < 1e-6 and abs(f2 - fl) < 1e-6, (fl, rl, rol, f2, r2)
+    ch = ArduinoController("dry", verbose=False, invert="", noise="off", min_dt=0.0, finger_stable=1)    # cùng gập lên trời 30 độ: úp và ngửa cho f NGƯỢC nhau
+    up = ch.update([0] * 5, ang(0, 30, 0)); dn = ArduinoController("dry", verbose=False, invert="", noise="off", finger_stable=1).update([0] * 5, ang(0, 30, 180))
+    assert up[0] == "f" + f"{ch.pitch_value(30):03d}" and dn[0] == "f" + f"{ch.pitch_value(-30):03d}" and up[0] != dn[0], (up, dn)
+    assert ArduinoController("dry", verbose=False, invert="", noise="off", hand_frame=False, finger_stable=1).update([0] * 5, ang(0, 30, 180))[0] == up[0]
     # NoiseGuard
     g = NoiseGuard(mode="skip")
     outs = [g.filter(ang(0, p, -90))["pitch"] for p in (0, 1, 2, 3, 70, 3, 4)]            # 70: nhảy 67 > 50 -> bỏ qua
@@ -279,7 +314,7 @@ if __name__ == "__main__":                              # kiểm thử nhanh kh�
         def write(self, b): self.out.append(b.decode().strip())
         def close(self): pass
     fk = FakeSer(); fk.inp = b"San sang.\nDang ve home...\nHOME\n"
-    c = ArduinoController("COMX", serial_obj=fk, verbose=False, min_dt=0.0, finger_dt=0.0, noise="off", finger_stable=1)
+    c = ArduinoController("COMX", serial_obj=fk, verbose=False, invert="", min_dt=0.0, finger_dt=0.0, noise="off", finger_stable=1)
     c.update([0] * 5, ang(0, 0, 0)); assert fk.out == ["f090", "r090", "s0"] and c.s_busy, fk.out
     c.update([0] * 5, ang(0, 0, -90)); assert fk.out[-1] == "s0", fk.out                    # còn bận: chưa gửi s mới
     fk.inp = b"QUAY 0\nXONG ght=0 eht=0\n"

@@ -7,7 +7,10 @@
 //    faaa   : kenh KENH_F quay aaa do (000-180), vi du f090
 //    rbbb   : kenh KENH_R quay bbb do (000-180), vi du r045
 //    sXXX   : dong co buoc quay den goc XXX do so voi home, vi du s90
+//    z      : ve an toan: ngon = 0 (mo), f = 010, r = 010, stepper = s0, xong bao "AN TOAN XONG"
+//    h      : heartbeat tu may tinh (im lang). Sau khi nhan 'h' lan dau, mat tin hieu > 3 s thi tu ve an toan
 //
+
 //  Chan Arduino Uno:
 //    PCA9685 : SDA = A4, SCL = A5 (I2C, dia chi 0x40)
 //    Stepper : STEP = D4, DIR = D5, HOME = D8 (cong tac, noi xuong GND), ENCODER = D2
@@ -27,6 +30,11 @@ const unsigned long THOI_GIAN_NOI_MS = 500;   // cho 500 ms roi noi long
 const int SO_NGON = 5;
 const int KENH_F = 15;          // lenh faaa -> kenh 15
 const int KENH_R = 16;          // lenh rbbb -> kenh 16
+
+// ---- Trang thai an toan (khi tat chuong trinh / mat ket noi) ----
+const int GOC_AN_TOAN_FR = 10;                         // f va r ve 010
+const unsigned long THOI_GIAN_MAT_KET_NOI_MS = 3000;   // sau khi da nhan 'h', im lang qua 3 s -> ve an toan
+const bool FR_VE_AN_TOAN_KHI_KHOI_DONG = true;         // Uno tu reset khi dong cong COM -> dua f, r ve an toan luc khoi dong
 
 // Chi so mang 0..4 ung voi ngon/kenh 1..5
 //                              k1   k2   k3   k4   k5
@@ -106,8 +114,8 @@ const int HOME_PIN    = 8;
 const int ENCODER_PIN = 2;
 
 // ---------- Thong so ----------
-const long  BUOC_MOI_VONG = 200;      // 200 x 16
-const long  XUNG_MOI_VONG = 15;     // encoder 21 ranh
+const long  BUOC_MOI_VONG = 200;      // 200
+const long  XUNG_MOI_VONG = 15;     // encoder 15 ranh
 const float BUOC_MOI_XUNG = (float)BUOC_MOI_VONG / XUNG_MOI_VONG;
 
 AccelStepper dongCo(AccelStepper::DRIVER, STEP_PIN, DIR_PIN);
@@ -276,6 +284,45 @@ void chamCongTac() {
   Serial.println("CHAM HOME");
 }
 
+// ============================ AN TOAN / WATCHDOG ===========================
+// Lenh 'z' (hoac mat ket noi): ngon -> 0 (mo), f -> 010, r -> 010, stepper -> s0.
+// Lenh 'h' (heartbeat) tu may tinh gui moi ~1 s; da nhan 'h' lan dau thi watchdog moi hoat dong,
+// nen dung Serial Monitor go tay (khong gui 'h') thi khong bi ngat.
+byte anToan = 0;                     // 0 = khong, 1 = cho stepper ranh de ve s0, 2 = dang ve s0
+unsigned long lanNhanCuoi = 0;       // lan cuoi nhan duoc ky tu bat ky tu Serial
+bool watchdogBat = false;
+bool daVeAnToan = false;             // da ve an toan do mat ket noi, cho den khi co du lieu moi
+
+void veAnToan() {
+  for (int i = 0; i < SO_NGON; i++) {
+    datGoc(i + 1, GOC_MO[i]);        // gui lai ca ngon da mo cung duoc, servo dung nguyen
+    dangDong[i] = false;
+    choNoi[i] = false;
+  }
+  datGoc(KENH_F, GOC_AN_TOAN_FR);
+  datGoc(KENH_R, GOC_AN_TOAN_FR);
+  anToan = 1;                        // stepper ve s0 khi het quay/kiem tra
+  Serial.println("AN TOAN: ngon=0, f=010, r=010, step=s0");
+}
+
+// Goi moi vong loop() (khong chan)
+void capNhatAnToan() {
+  if (watchdogBat && !daVeAnToan && anToan == 0 &&
+      millis() - lanNhanCuoi > THOI_GIAN_MAT_KET_NOI_MS) {
+    daVeAnToan = true;
+    Serial.println("MAT KET NOI");
+    veAnToan();
+  }
+
+  if (anToan == 1 && !dangChay && !dangKiemTra) {
+    lenhStepper("s0");
+    anToan = 2;
+  } else if (anToan == 2 && !dangChay && !dangKiemTra) {
+    anToan = 0;
+    Serial.println("AN TOAN XONG");
+  }
+}
+
 // ============================ NHAN LENH SERIAL =============================
 char bufLenh[16];
 byte doDai = 0;
@@ -289,6 +336,18 @@ void xuLyDong(char* s) {
   if (len == 0) return;
 
   char dau = s[0];
+
+  // h: heartbeat tu may tinh (im lang, chi bat watchdog va lam moi thoi gian nhan)
+  if ((dau == 'h' || dau == 'H') && len == 1) {
+    watchdogBat = true;
+    return;
+  }
+
+  // z: ve trang thai an toan
+  if ((dau == 'z' || dau == 'Z') && len == 1) {
+    veAnToan();
+    return;
+  }
 
   // sXXX: dong co buoc
   if (dau == 's' || dau == 'S') {
@@ -324,6 +383,8 @@ void xuLyDong(char* s) {
 void docSerial() {
   while (Serial.available()) {
     char c = Serial.read();
+    lanNhanCuoi = millis();          // co du lieu tu may tinh -> con ket noi
+    daVeAnToan = false;
     if (c == '\n' || c == '\r') {
       if (trandBuf) {
         Serial.println("Dong lenh qua dai, bo qua");
@@ -358,7 +419,11 @@ void setup() {
     datGoc(i + 1, GOC_MO[i]);
     delay(200);
   }
-  // Kenh KENH_F va KENH_R khong tu chay khi khoi dong, chi chay khi nhan lenh f / r
+  // Uno tu reset khi cong COM dong/mo, luc do Arduino khoi dong lai: dua f, r ve goc an toan
+  if (FR_VE_AN_TOAN_KHI_KHOI_DONG) {
+    datGoc(KENH_F, GOC_AN_TOAN_FR);
+    datGoc(KENH_R, GOC_AN_TOAN_FR);
+  }
 
   // ---- Dong co buoc ----
   pinMode(HOME_PIN, INPUT_PULLUP);
@@ -374,6 +439,8 @@ void setup() {
   Serial.println("  faaa     : kenh 15 xoay aaa do (000-180), vi du f090");
   Serial.println("  rbbb     : kenh 16 xoay bbb do (000-180), vi du r045");
   Serial.println("  sXXX     : stepper quay den goc XXX do so voi home, vi du s90");
+  Serial.println("  z        : ve an toan (ngon=0, f=010, r=010, step=s0)");
+  Serial.println("  h        : heartbeat (khong phan hoi); mat > 3 s thi tu ve an toan");
   Serial.println("Dang ve home...");
 
   veHome();
@@ -400,4 +467,6 @@ void loop() {
   }
 
   if (dangKiemTra) chayKiemTra();
+
+  capNhatAnToan();                         // watchdog mat ket noi + ve an toan
 }
