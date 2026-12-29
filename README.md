@@ -2,11 +2,12 @@
 
 Điều khiển bàn tay robot bằng **bàn tay phải của người** qua **hai camera**.
 
-Dự án gồm ba phần:
+Dự án gồm bốn phần:
 
 1. **Mô hình 2D**: mạng CNN (ResNet + heatmap) tìm 7 điểm trên bàn tay trong từng ảnh: ngón cái, trỏ, giữa, nhẫn, út, tâm lòng bàn tay, cổ tay.
 2. **Ghép 3D**: kết hợp 7 điểm 2D của hai camera (một camera bên trái, một camera phía trên) thành toạ độ 3D (cm).
 3. **Trạng thái bàn tay**: từ toạ độ 3D tính ra 5 ngón gập hay duỗi (vector nhị phân) và 3 góc cổ tay (yaw, pitch, roll) để gửi cho robot.
+4. **Điều khiển robot**: robot ảo mô phỏng cánh tay và chương trình Arduino điều khiển bàn tay robot thật (5 servo ngón, 2 servo cổ tay, 1 động cơ bước xoay cổ tay) qua cổng COM.
 
 Hệ trục toạ độ: **x** sang trái, **y** về phía trước (dọc cẳng tay), **z** lên trên.
 
@@ -19,7 +20,7 @@ H2R_Hand/                       <- thư mục gốc của dự án (TÊN PHẢI 
 ├── .vscode/                    cấu hình VS Code
 ├── .gitignore
 ├── README.md
-├── driver/                     ảnh dữ liệu và mô hình so sánh (KHÔNG có trên Git, tải từ Google Drive)
+├── driver/                     ảnh dữ liệu và mô hình so sánh (KHÔNG có trên Git, tải từ Google Drive; Drive còn có video, hình ảnh và báo cáo dự án)
 │   ├── coco_keypoint/          nhãn (file COCO xuất từ CVAT)
 │   ├── IMG/                    ảnh huấn luyện
 │   └── models/                 mô hình so sánh có sẵn
@@ -27,9 +28,13 @@ H2R_Hand/                       <- thư mục gốc của dự án (TÊN PHẢI 
 │   ├── code/                   mã nguồn
 │   │   ├── capture/            chụp ảnh từ hai camera
 │   │   ├── check/              kiểm tra GPU, xem ảnh tăng cường, rà soát nhãn, quét dự án
-│   │   ├── common/             thư viện dùng chung (cấu hình, dữ liệu, mô hình, ghép 3D, trạng thái bàn tay)
+│   │   ├── common/             thư viện dùng chung (cấu hình, dữ liệu, mô hình, ghép 3D, trạng thái bàn tay, viewer 3D)
+│   │   ├── control/
+│   │   │   ├──arduino/        giao tiếp Arduino: arduino_link.py
+│   │   │   └──pc/             kết nối giữa máy tính và arduino
+ (phía máy tính) và hand_ct/hand_ct.ino (phía Arduino)
 │   │   ├── train/              huấn luyện
-│   │   ├── test/               đánh giá, so sánh, chạy trực tiếp, ghép 3D
+│   │   ├── test/               đánh giá, so sánh, chạy trực tiếp, ghép 3D, robot ảo (run_3d.py, run_robot_sim.py)
 │   │   └── requirements.txt
 │   └── data/
 │       ├── coco_keypoint/      nhãn (file COCO xuất từ CVAT)
@@ -52,6 +57,7 @@ Mã nguồn tự tìm các thư mục trên từ vị trí của chính nó, nê
 - **Card NVIDIA** có driver mới để huấn luyện. Dự án được phát triển trên RTX 4060. Chạy thử nghiệm với mô hình có sẵn thì không bắt buộc, nhưng file `requirements.txt` đang cài PyTorch bản CUDA 12.8 (xem mục 8 nếu máy bạn không có GPU).
 - **Git** để tải dự án.
 - Hai webcam (chỉ cần khi chạy 3D trực tiếp hoặc chụp thêm ảnh).
+- Chỉ khi điều khiển robot thật (mục 10): bàn tay robot với **Arduino Uno**, Arduino IDE và thư viện Python `pyserial`. Chạy mô phỏng thì không cần.
 
 ---
 
@@ -111,6 +117,8 @@ cd git\code
 ## 4. Tải dữ liệu
 
 Dữ liệu huấn luyện không có trên Git (dung lượng lớn). Tải về từ Google Drive: **[H2R_Hand](https://drive.google.com/drive/folders/1Q9wo_NFscPcb9-qM6R7EHiMGw9oI3PpX?usp=sharing)** .
+
+> **Ghi chú.** Ngoài dữ liệu huấn luyện, thư mục Google Drive còn chứa **video demo, hình ảnh minh hoạ và báo cáo (đồ án tốt nghiệp)** của dự án. Các tệp này chỉ để xem và tham khảo, **không cần** cho việc chạy code; bạn có thể bỏ qua khi giải nén vào `driver\`.
 
 Giải nén sao cho tệp chính là **`H2R_Hand\driver\`**. Trong tệp **`H2R_Hand\driver\IMG\`**, tên ảnh có tiền tố `cam0` (camera bên trái) và `cam1` (camera phía trên).
 
@@ -405,6 +413,7 @@ File `state3d.csv` do `run_3d.py --state` tạo ra; cũng phát lại được `
 **Dữ liệu điều khiển xuất ra** (mỗi khung): `thumb index middle ring pinky` (0 hoặc 1, 1 = gập) và `yaw pitch roll` (độ).
 
 - Luôn ghi vào `local\out\robot_cmd.csv` (đổi bằng `--out`).
+- Gửi xuống Arduino qua cổng COM khi thêm `--com COMx`: xem **mục 10**.
 - Gửi qua mạng khi thêm `--udp 127.0.0.1:9000`. Mỗi khung là một gói JSON:
 
   ```json
@@ -419,7 +428,149 @@ Các tham số hiệu chuẩn camera (`--scale_top`, `--scale_side`, `--y_offset
 
 ---
 
-## 10. Giới hạn đã biết
+## 10. Điều khiển bàn tay robot thật qua Arduino
+
+Phần này nối đầu ra của mục 9 (5 bit ngón và ba góc cổ tay) với bàn tay robot tám bậc tự do. Chương trình trên máy tính (`run_robot_sim.py`, thêm `--com`) gửi lệnh văn bản qua cổng COM; chương trình trên Arduino (`hand_ct.ino`) thực thi. Có thể chạy thử toàn bộ phần máy tính mà **không cần Arduino** bằng `--com dry` (chỉ in lệnh ra màn hình).
+
+### Phần cứng
+
+| Thành phần | Số lượng | Vai trò |
+|---|---|---|
+| Arduino Uno | 1 | Vi điều khiển, nhận lệnh qua USB (UART) |
+| PCA9685 (I²C, địa chỉ 0x40) | 1 | Tạo xung PWM cho các servo |
+| Servo MG90S | 5 | Gập/duỗi 5 ngón (kênh 1 – 5) |
+| Servo MG996R | 2 | Gập cổ tay lên/xuống (kênh 15, lệnh `f`) và trái/phải (kênh 16, lệnh `r`) |
+| Động cơ bước 42×42×35 + DRV8825 | 1 | Xoay cẳng tay (lật úp/ngửa, lệnh `s`) |
+| Công tắc home, encoder | 1 + 1 | Về gốc và kiểm tra mất bước của động cơ bước |
+| Nguồn 12 V, mạch hạ áp LM2596 và XL4015 | | Cấp nguồn cho Arduino, servo và động cơ bước |
+
+Đấu nối chân (Arduino Uno):
+
+| Thiết bị | Chân |
+|---|---|
+| PCA9685 | SDA = A4, SCL = A5 |
+| DRV8825 | STEP = D4, DIR = D5 |
+| Công tắc home | D8 (nối xuống GND, dùng điện trở kéo lên nội) |
+| Encoder | D2 (ngắt cạnh xuống) |
+
+Nguồn servo **phải tách khỏi nguồn Arduino** và **nối chung GND** với Arduino và PCA9685. Chi tiết sơ đồ điện và bảng linh kiện nằm trong báo cáo đồ án.
+
+### Nạp chương trình cho Arduino
+
+1. Cài Arduino IDE. Trong *Library Manager* cài hai thư viện: **Adafruit PWM Servo Driver Library** và **AccelStepper**.
+2. Mở `git\code\control\arduino\hand_ct\hand_ct.ino` (Arduino IDE yêu cầu thư mục sketch trùng tên với file `.ino`).
+3. Chọn *Board: Arduino Uno* và đúng cổng COM, rồi nạp.
+4. Mở *Serial Monitor*, đặt **9600 baud** và **Newline**. Khi khởi động bo tự về home và in `HOME`; sau đó gõ thử:
+
+| Gõ | Kết quả |
+|---|---|
+| `1` … `5` | Đảo mở/đóng ngón 1 … 5 (1 = út, 5 = cái) |
+| `f090`, `r090` | Hai servo cổ tay về giữa (000 – 180 độ) |
+| `s650` | Động cơ bước quay đến 650° so với home |
+
+**Đóng Serial Monitor trước khi chạy chương trình Python**, vì một cổng chỉ một chương trình mở được.
+
+### Giao thức lệnh
+
+Mỗi lệnh kết thúc bằng xuống dòng và điều khiển đúng một động cơ (9600 baud).
+
+| Lệnh | Ý nghĩa | Phạm vi |
+|---|---|---|
+| `1` … `5` | **Đảo** trạng thái ngón (mở ↔ đóng); 1 = út … 5 = cái | |
+| `fbbb` | Gập cổ tay lên/xuống | bbb = 010 … 170 |
+| `rccc` | Gập cổ tay trái/phải | ccc = 010 … 170 |
+| `sXXXX` | Quay cổ tay đến góc XXXX (độ động cơ bước) | 0 … 1300; `s0` = lòng bàn tay úp, `s1300` = ngửa |
+| `z` | Về trạng thái an toàn: mở hết ngón, `f010`, `r010`, `s0` (in `AN TOAN XONG` khi xong) | |
+| `h` | Heartbeat (không phản hồi). Sau lần nhận `h` đầu tiên, nếu mất tín hiệu hơn 3 giây thì Arduino tự về an toàn | |
+
+Khi khởi động, sketch đưa các ngón về mở, `f` và `r` về `010` (hằng `GOC_AN_TOAN_FR`), rồi về home. Chương trình Python hiện **chưa gửi heartbeat `h`** nên bộ giám sát mất kết nối chưa bật; muốn dùng, gửi `h` định kỳ khoảng 1 giây một lần. Trong Serial Monitor, gõ `z` để đưa robot về an toàn bất cứ lúc nào.
+
+Vì lệnh ngón chỉ **đảo** trạng thái, chương trình Python tự nhớ trạng thái từng ngón (sau khi Arduino khởi động tất cả ngón đều mở) và chỉ gửi số ngón khi cần đổi. Chương trình Arduino bỏ qua lệnh `s` khi động cơ bước đang chạy (trả `BAN`), nên Python chỉ gửi `s` mới sau khi nhận `XONG` của lệnh trước.
+
+### Chạy
+
+Chạy từ `git\code`, môi trường ảo đã bật. Cần cài thêm thư viện cổng nối tiếp một lần: `pip install pyserial`.
+
+**Thử không cần Arduino (chỉ in lệnh):**
+
+```powershell
+python test\run_robot_sim.py --ckpt ..\data\runs\exp1\best.pt --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317 --com dry
+```
+
+**Thử không cần camera và mô hình (nhãn có sẵn), kèm cửa sổ skeleton 3D:**
+
+```powershell
+python test\run_robot_sim.py --browse --frames all --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317 --com dry --view3d
+```
+
+**Điều khiển robot thật:**
+
+```powershell
+python test\run_robot_sim.py --ckpt ..\data\runs\exp1\best.pt --y_offset -0.40 --scale_top 0.0302 --scale_side 0.0317 --com COM5 --baud 9600 --com_noise center
+```
+
+Thay `COM5` bằng cổng của bạn (Device Manager, mục *Ports*, hoặc lệnh `python -m serial.tools.list_ports`). Mở cổng làm Arduino tự reset và về home; chương trình chờ dòng `HOME` (tối đa 30 giây) rồi mới gửi lệnh. Nếu thứ tự hai camera bị đảo, thêm `--cam_side 1 --cam_top 0`.
+
+> **An toàn.** Lần đầu hãy chạy khi **chưa gắn tải** (hoặc chưa gắn bàn tay) và kiểm tra bằng `--com dry`. Giữ tay gần nguồn để ngắt khi robot chạy sai chiều.
+
+### Quy đổi tham số điều khiển thành lệnh
+
+| Lệnh | Cách tính (giá trị đã kẹp trong tầm vận động) |
+|---|---|
+| `fbbb` | pitch ±80° → 010 … 170, giữa là `f090` (mặc định **đã đảo chiều**, xem `--com_invert`) |
+| `rccc` | yaw ±40° → 010 … 170, giữa là `r090` |
+| `sXXXX` | úp (roll 0°) → `s0`; bắt tay (roll −90°) → `s650`; ngửa (roll ±180°) → `s1300` |
+
+**Hai servo cổ tay quay theo roll.** Góc pitch và yaw đo được nằm trong hệ toạ độ cố định, nhưng hai servo gắn sau động cơ quay cổ tay nên chúng gập theo hệ của bàn tay đang quay. Vì vậy chương trình quy đổi sang hệ bàn tay trước khi tính `f` và `r` (`--com_frame hand`, mặc định). Cùng động tác "gập lên trời":
+
+| Tư thế | Gập lên trời 30° cho `f` | Ý nghĩa |
+|---|---|---|
+| Úp (roll 0°) | `f060` | Gập về phía mu bàn tay |
+| Bắt tay (roll −90°) | `f090`, `r` thay đổi | Gập lên trời thành gập trái/phải của cổ tay |
+| Ngửa (roll ±180°) | `f120` | Số đo ngược hẳn so với khi úp |
+
+(Số `f` ở bảng tính với chiều đảo mặc định; đổi chiều thì các số đảo lại.) Muốn dùng thẳng pitch và yaw thế giới như bản trước thì thêm `--com_frame world`.
+
+### Đảo chiều servo
+
+Không cần sửa code. Thêm `--com_invert` với tên động cơ cần đảo (tên là `pitch` = servo `f`, `yaw` = servo `r`, `roll` = động cơ bước `s`), cách nhau bằng dấu phẩy:
+
+```powershell
+--com_invert pitch,yaw
+```
+
+Lưu ý `--com_invert` **thay thế hoàn toàn** giá trị mặc định (`pitch`): muốn đảo cả `f` và `r` phải ghi `pitch,yaw`. Muốn không đảo gì: `--com_invert none`. Giá trị mặc định nằm ở tham số `invert` của `ArduinoController` trong `control\arduino\arduino_link.py` và mặc định của `--com_invert` trong `test\run_robot_sim.py`.
+
+### Chống nhiễu
+
+Nhiễu của mô hình 2D (ví dụ nhầm ngón cái và ngón út làm roll nhảy 180°) có thể làm robot giật hoặc đảo chiều, nên góc thô được lọc trước khi quy đổi:
+
+- Mẫu có pitch/yaw ngoài 1.5 lần tầm vận động, hoặc **nhảy quá** `--com_jump` độ (mặc định 50°; roll 120°) so với khung trước, bị **bỏ qua** (giữ lệnh cũ).
+- Nếu sau cú nhảy lớn, `--com_relock` khung liên tiếp (mặc định 6) ổn định quanh giá trị mới thì coi là chuyển động thật và chấp nhận.
+- `--com_noise center`: nhiễu kéo dài `--com_center_after` khung (mặc định 10) thì robot **chạy về giữa** (`f090`, `r090`, `s650`) cho đến khi tín hiệu tốt trở lại. Mặc định `skip` chỉ bỏ qua mẫu xấu; `off` tắt bộ lọc.
+- Trạng thái ngón phải ổn định `--com_finger_stable` khung (mặc định 3) mới gửi, tránh đảo nhầm ngón vì nhiễu.
+- Chỉ gửi khi giá trị đổi (vùng chết `--com_dz` = 2 độ cho `f`, `r`; `--com_dz_s` = 14 đơn vị cho `s`; tối thiểu `--com_min_dt` = 0.05 giây giữa hai lệnh cùng một động cơ). Khi roll không tin cậy (dấu `*`) thì giữ nguyên lệnh `s`.
+
+Các ngưỡng này là giá trị chọn ban đầu; nếu robot phản ứng chậm khi xoay tay nhanh, giảm `--com_relock` hoặc tăng `--com_jump`.
+
+### Hiệu chỉnh cơ khí (trong sketch `hand_ct.ino`)
+
+| Cần chỉnh | Đổi ở |
+|---|---|
+| Góc mở, đóng và nới lỏng của từng ngón | Mảng `GOC_MO`, `GOC_DONG`, `GOC_NOI` |
+| Độ rộng xung ứng với 0° và 180° của servo | `XUNG_MIN_US`, `XUNG_MAX_US` (500 và 2400 µs) |
+| Kênh PCA9685 của hai servo cổ tay | `KENH_F` (15), `KENH_R` (16) (hàm `datGoc` trừ 1: sửa nếu bo đánh số kênh từ 0) |
+| Góc an toàn của `f`, `r` | `GOC_AN_TOAN_FR` (10) |
+| Số bước mỗi vòng, số xung encoder mỗi vòng | `BUOC_MOI_VONG` (200), `XUNG_MOI_VONG` (15). Phải khớp chế độ vi bước của DRV8825 và encoder thực tế |
+| Tốc độ, gia tốc động cơ bước | `setMaxSpeed(800)`, `setAcceleration(32000)` |
+| Chiều quay về home | Dấu của `setSpeed(-300)` trong `veHome()` |
+| Hệ số quy đổi quay cổ tay (1300 độ động cơ ứng với 180° bàn tay, tức tỉ số truyền khoảng 7.2) | `wrist_max` trong `ArduinoController` (hằng `WRIST_MAX` ở đầu `arduino_link.py`) |
+
+Sau khi đổi sketch, nạp lại cho Arduino; sau khi đổi `arduino_link.py`, tự kiểm thử bằng `python control\arduino\arduino_link.py` (in "TẤT CẢ ĐẠT").
+
+---
+
+## 11. Giới hạn đã biết
 
 - Mô hình 2D hay nhầm ngón cái với ngón út khi bàn tay dựng đứng (camera trên nhìn dọc theo ngón tay). Khi đó roll không đáng tin.
 - Hệ số cm/pixel là cố định (mô hình trực giao), nên đúng nhất khi tay ở khoảng 50 cm và không dịch chuyển nhiều theo chiều sâu.
@@ -427,10 +578,13 @@ Các tham số hiệu chuẩn camera (`--scale_top`, `--scale_side`, `--y_offset
 - Ngưỡng ngón tay và hệ số hiệu chuẩn phụ thuộc vào bàn tay và cách đặt camera. Mỗi người dùng nên hiệu chuẩn lại.
 - Cánh tay ảo chỉ nhận **5 bit ngón và 3 góc**. Nếu `roll` đang giữ giá trị cũ (dấu `*`) thì robot ảo cũng giữ nguyên góc đó.
 - Giới hạn yaw ±40° / pitch ±80° là giá trị ước lượng theo tầm vận động cổ tay người, chưa gắn với một robot cụ thể.
+- Hai servo cổ tay phụ thuộc vào roll (mục 10), nên khi roll sai (ví dụ nhầm ngón cái và ngón út) thì `f`, `r` cũng sai theo; bộ chống nhiễu giảm nhưng không loại hết lỗi này.
+- Robot ảo dựng hình theo độ lệch trục cố định, còn robot thật có hai servo gắn sau cơ cấu roll; hai mô hình trùng nhau khi roll bằng 0.
+- Các ngưỡng chống nhiễu và chiều quay servo là giá trị chọn ban đầu, cần chỉnh khi thử trên robot thật. Động cơ bước đi hết hành trình 1300° mất khoảng 0.9 giây (tính lý thuyết) nên độ trễ roll lớn hơn các khớp khác.
 
 ---
 
-## 11. Gỡ lỗi thường gặp
+## 12. Gỡ lỗi thường gặp
 
 | Lỗi | Cách xử lý |
 |---|---|
@@ -448,10 +602,18 @@ Các tham số hiệu chuẩn camera (`--scale_top`, `--scale_side`, `--y_offset
 | Chữ trong cửa sổ không có dấu | Bình thường: OpenCV không vẽ được tiếng Việt nên nhãn viết không dấu |
 | `--browse` báo không có ngưỡng ngón | Chạy `--calib_thr` (mục 9, bước 4) để tạo `finger_thr.json` |
 | Robot sim live không chạy | Kiểm tra đã có `finger_thr.json` và `--ckpt` trỏ đúng `best.pt` |
+| Arduino về home nhưng sau đó không điều khiển được | Sai tốc độ baud: đặt `--baud 9600` (khớp `Serial.begin(9600)`). Việc về home do Arduino tự reset khi mở cổng, không chứng tỏ giao tiếp đúng |
+| `Không mở được cổng COMx` | Đóng Serial Monitor của Arduino IDE và mọi chương trình đang giữ cổng; kiểm tra lại số cổng trong Device Manager |
+| Thiếu thư viện pyserial | `pip install pyserial` |
+| Chờ 30 giây rồi in cảnh báo chưa thấy dòng `HOME` | Kiểm tra công tắc home (nối D8 và GND), baud và đã nạp đúng sketch; chương trình vẫn chạy tiếp sau cảnh báo |
+| Động cơ bước không nhận lệnh `s` mới | Sketch bỏ qua `s` khi động cơ đang chạy (trả `BAN`); chương trình tự chờ `XONG` rồi gửi giá trị mới nhất, không cần xử lý thêm |
+| Ngón tay đảo ngược so với tay thật sau một lúc | Do lệnh ngón chỉ đảo trạng thái nên có thể lệch nếu bạn gõ tay vào Serial Monitor hoặc Arduino tự reset giữa chừng: tắt chương trình và chạy lại để đồng bộ |
+| `f` hoặc `r` quay sai chiều | Thêm `--com_invert` (mục 10); nhớ ghi đủ các động cơ cần đảo, ví dụ `pitch,yaw` |
+| VS Code báo `Import "arduino_link" could not be resolved` | Chỉ là cảnh báo của trình soạn thảo; thêm `git/code/control/arduino` vào `python.analysis.extraPaths` trong `.vscode\settings.json` |
 
 ---
 
-## 12. Tác giả
+## 13. Tác giả
 
 **Đào Văn Đạt**
 
